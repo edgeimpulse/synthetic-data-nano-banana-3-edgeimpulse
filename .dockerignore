@@ -1,0 +1,8 @@
+.ei-block-config
+.env
+.env.*
+.git/
+.venv/
+__pycache__/
+output/
+tests/

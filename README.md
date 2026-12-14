@@ -1,0 +1,284 @@
+# Nano Banana 3 synthetic data block for Edge Impulse
+
+Generate labeled training images with Google **Nano Banana 3** (`gemini-nano-banana-3`) straight from Edge Impulse Studio. Write a prompt, pick a label and a number of images, and the block creates the images with the Gemini API and adds them to your project.
+
+Use it when you don't have enough real images yet: rare defects, safety gear, products that don't exist yet, or extra variation (lighting, angles, backgrounds) for a class that's too small.
+
+```
+ Studio: Data acquisition > Synthetic data
+    │  prompt, label, model, size, ...  +  Gemini API key (secret)
+    ▼
+ transform.py (Docker container in Edge Impulse)
+    │  1. client.interactions.create(model="gemini-nano-banana-3", ...)
+    │  2. check the image is a valid PNG/JPEG
+    │  3. upload it with the Ingestion API (label + metadata + job ID)
+    ▼
+ Your project: new labeled images, with a live preview in Studio
+```
+
+Each image gets metadata you can filter on in **Data acquisition**:
+
+| Key | Example |
+| --- | --- |
+| `generated_by` | `gemini-nano-banana-3` |
+| `provider` | `google-gemini` |
+| `prompt` | `A photo of a factory worker wearing a hard hat` |
+| `image_size` / `aspect_ratio` | `1K` / `1:1` |
+| `thinking_level` | `medium` |
+| `background` | `opaque` (Nano Banana 3 only) |
+| `interaction_id` | ID of the Gemini request, for tracing |
+
+## Files
+
+| File | What it does |
+| --- | --- |
+| `transform.py` | The block: calls Gemini, checks each image, uploads it to Edge Impulse |
+| `parameters.json` | Block type (`synthetic-data`) and the form shown in Studio |
+| `Dockerfile` | Python 3.12 slim image that runs `transform.py` |
+| `requirements.txt` | `google-genai` (pinned to 3.9.0) and `requests` |
+| `tests/test_transform.py` | Offline tests with a fake Gemini client and a mocked Ingestion API. No keys needed |
+| `.env.example` | Template for your API keys when running locally |
+
+## Parameters
+
+| Studio name | CLI arg | Default | Notes |
+| --- | --- | --- | --- |
+| Gemini API Key | `GEMINI_API_KEY` (env) | | Secret. Paid-tier key, see [step 1](#1-get-a-gemini-api-key) |
+| Prompt | `--prompt` | `A photo of a factory worker wearing a hard hat` | Multiline |
+| Label | `--label` | `hard_hat` | Applied to every image of the job |
+| Number of images | `--images` | `3` | One Gemini request per image |
+| Model | `--model` | `gemini-nano-banana-3` | Also `gemini-nano-banana-2.1` and `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite) |
+| Image size | `--image-size` | `1K` | `1K`, `2K`, `4K`, `8K` |
+| Aspect ratio | `--aspect-ratio` | `1:1` | 14 ratios, from `1:8` to `8:1` |
+| Background | `--background` | `opaque` | `transparent` gives cut-out RGBA PNGs. `transparent` and `auto` need Nano Banana 3 |
+| Thinking level | `--thinking-level` | `medium` | `minimal` is fastest. `high` is better at exact object counts and layout |
+| Upload to category | `--upload-category` | `split` | `split` (80/20 training/testing), `training`, `testing` |
+
+Not every model supports every option. The block checks this **before** it calls Gemini, so a bad combination never costs you a request:
+
+| Model | Sizes | Thinking levels | Background |
+| --- | --- | --- | --- |
+| Nano Banana 3 | 1K, 2K, 4K, 8K | minimal, medium, high | opaque, transparent, auto |
+| Nano Banana 2.1 | 1K, 2K, 4K | minimal, medium, high | opaque only |
+| Nano Banana 2 Lite | 1K | minimal, high | opaque only |
+
+> **Keep 1K for most projects.** Studio resizes images to the impulse input size (often 96×96 or 160×160), so 4K and 8K images cost more and take longer without making the model better.
+
+## Step by step
+
+### 0. Prerequisites
+
+- An **Edge Impulse Enterprise** organization. Custom synthetic data blocks are an Enterprise feature, and you need to be a member of the organization you push to.
+- A **Gemini API key with billing enabled** (step 1).
+- **macOS, Linux or Windows** with Node.js, for the Edge Impulse CLI (step 2).
+- **Python 3.11+** to test the block locally (`google-genai` 3.9 requires it).
+- Optional: **Docker**, to test the exact container. You can skip it: `edge-impulse-blocks push` builds the image on the Edge Impulse servers.
+
+### 1. Get a Gemini API key
+
+1. Go to [Google AI Studio](https://aistudio.google.com/) and sign in with your Google account.
+2. Create an API key.
+3. **Enable billing** for the Google Cloud project the key belongs to. Nano Banana 3 needs a paid-tier key. A free key returns a permission error.
+
+Keep the key private. You paste it into Studio as a secret (step 7), and for local tests you keep it in a `.env` file that's never committed.
+
+### 2. Install the Edge Impulse CLI
+
+The CLI includes `edge-impulse-blocks`, the tool that creates and pushes custom blocks. It needs **Node.js 16 or later**. Edge Impulse recommends the current LTS release.
+
+#### macOS
+
+1. Install the Xcode Command Line Tools (needed to build some npm packages):
+
+   ```bash
+   xcode-select --install
+   ```
+
+   If it says they're already installed, continue.
+
+2. Install [Homebrew](https://brew.sh/) if you don't have it, then Node.js:
+
+   ```bash
+   brew install node
+   node -v      # v16 or later
+   ```
+
+3. Install the Edge Impulse CLI:
+
+   ```bash
+   npm install -g edge-impulse-cli
+   ```
+
+#### Linux
+
+Install Node.js (for example with your package manager or [nvm](https://github.com/nvm-sh/nvm)) and Python 3, then:
+
+```bash
+npm install -g edge-impulse-cli
+```
+
+#### Windows
+
+Install [Node.js](https://nodejs.org/) (LTS) and Python 3, then in a new terminal:
+
+```powershell
+npm install -g edge-impulse-cli
+```
+
+#### Check the install
+
+```bash
+edge-impulse-blocks --version
+```
+
+If the command isn't found, or `npm install` fails with `EACCES: permission denied`, npm is installing into a folder you don't own. Point npm at a folder in your home directory (macOS uses zsh, so the `PATH` line goes to `~/.zprofile`):
+
+```bash
+mkdir ~/.npm-global
+npm config set prefix '~/.npm-global'
+echo 'export PATH=~/.npm-global/bin:$PATH' >> ~/.zprofile
+source ~/.zprofile
+npm install -g edge-impulse-cli
+```
+
+See the [Edge Impulse CLI installation guide](https://docs.edgeimpulse.com/tools/clis/edge-impulse-cli/installation) for more troubleshooting.
+
+### 3. Get the code
+
+```bash
+git clone https://github.com/mpous/edgeimpulse-nano-banana-3-synthetic-data.git
+cd edgeimpulse-nano-banana-3-synthetic-data
+```
+
+### 4. Test locally with Python (no Docker needed)
+
+Create a virtual environment and run the offline tests. They don't call Gemini or Edge Impulse:
+
+```bash
+python3 -m venv .venv          # Python 3.11+; on macOS you may need python3.12
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m unittest discover tests -v
+```
+
+Then add your keys and generate one real image without uploading it:
+
+```bash
+cp .env.example .env
+# edit .env: paste your Gemini key into GEMINI_API_KEY
+set -a; source .env; set +a
+
+python transform.py \
+    --prompt 'A photo of a factory worker wearing a hard hat' \
+    --label hard_hat --images 1 --skip-upload
+```
+
+The image is saved in `output/`. Open it and check it looks right before you spend money on a big batch.
+
+### 5. Optional: build and test the Docker image
+
+This is the same container Edge Impulse runs. `edge-impulse-blocks runner` doesn't support synthetic data blocks, so use `docker run`:
+
+```bash
+docker build -t nano-banana-3-synthetic-data .
+
+set -a; source .env; set +a
+docker run --rm -e GEMINI_API_KEY -v "$PWD/output:/app/output" \
+    nano-banana-3-synthetic-data \
+    --prompt 'A photo of a factory worker wearing a hard hat' \
+    --label hard_hat --images 1 --skip-upload
+```
+
+`-e GEMINI_API_KEY` passes the key from your shell without writing it on the command line.
+
+To also test the upload, add an Edge Impulse **project API key** (your project: **Dashboard > Keys**) to `.env` as `EI_PROJECT_API_KEY`, then:
+
+```bash
+docker run --rm -e GEMINI_API_KEY -e EI_PROJECT_API_KEY \
+    nano-banana-3-synthetic-data \
+    --synthetic-data-job-id 123456789 \
+    --prompt 'A photo of a factory worker wearing a hard hat' \
+    --label hard_hat --images 1 --upload-category training
+```
+
+The job ID is a placeholder. In Studio, Edge Impulse passes the real one, which links the images to the job's live preview.
+
+> **Company laptops:** if Docker Desktop signs you out with "Membership in the [...] organization is required", your administrators require a company Docker account. Sign in with your work account or ask IT for a license. You can still do step 4 and push (step 6) without Docker.
+
+### 6. Push the block to your organization
+
+From the repository folder:
+
+```bash
+edge-impulse-blocks init
+```
+
+- Sign in with your Edge Impulse email and password. If your account uses single sign-on (SSO), create an API key in your organization (**Settings > API keys**) and run `edge-impulse-blocks --api-key <org-api-key> init` instead.
+- Choose your **Enterprise organization**.
+- Choose **Create a new block**. The type (`synthetic-data`), name and description are read from `parameters.json`.
+
+`init` writes `.ei-block-config` (gitignored, it's specific to your organization). You only run it once per clone.
+
+Then push:
+
+```bash
+edge-impulse-blocks push
+```
+
+This uploads the code, builds the Docker image on the Edge Impulse servers and registers the block. Run `push` again after every change. If you edited the block's parameters in Studio and they differ from `parameters.json`, `push` asks which version to keep (`--dont-prompt-for-config-change` keeps the local file).
+
+In your organization, the block now appears under **Custom blocks**, where you can edit its name, description and parameters.
+
+### 7. Generate images in Studio
+
+1. Open a project that belongs to the organization.
+2. Go to **Data acquisition > Synthetic data** and select **Nano Banana 3 Synthetic Data**.
+3. Paste your Gemini API key into **Gemini API Key**.
+4. Write the prompt, set the label and the number of images, and pick the model and size.
+5. Start the job. Images appear in the preview as they're generated and are added to your dataset with the label and the training/testing category you chose.
+
+Start with 3–5 images, check them, then run larger batches.
+
+### 8. Train your model
+
+1. Run one job per class: for example `hard_hat` and `no_hard_hat`, with matching prompts.
+2. **Mix synthetic and real data.** Train on both, and keep your **test set real** if you can (set **Upload to category** to `training`) so the accuracy you see reflects the real world.
+3. Create an impulse with an image input, an **Image** processing block and a classification or object detection learning block. For object detection, label the bounding boxes in **Labeling queue** (or with an AI labeling block).
+4. Train, test, then deploy to your device.
+
+## Tips for good synthetic data
+
+- **Vary the prompt between jobs**: lighting (`at night`, `harsh sunlight`), camera (`top-down`, `close-up`, `wide angle`, `CCTV camera`), background and distance. Many images from one fixed prompt look alike.
+- **Describe the camera your device has.** `low-resolution grayscale camera image` is closer to a microcontroller camera than a glossy photo.
+- **Use `high` thinking** when the prompt depends on exact counts or placement, for example `three screws on a conveyor belt`.
+- **Use a transparent background** to create cut-out objects you can paste onto real backgrounds. Don't mention `white background` or `checkerboard` in those prompts. Google's guide says it confuses the alpha channel.
+- **Spot-check every batch.** Remove images with the wrong object, wrong count or visible artifacts before you train.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `edge-impulse-blocks: command not found` | Open a new terminal, or fix the npm `PATH` as shown in [step 2](#check-the-install) |
+| `EACCES: permission denied` during `npm install -g` | Use the `~/.npm-global` prefix from step 2, or `sudo chown -R $USER /usr/local/lib/node_modules` |
+| `gyp: No Xcode or CLT version detected!` | Reinstall the Command Line Tools (often needed after a macOS update): `xcode-select --install` |
+| `pip install` fails on `google-genai` | Your Python is older than 3.11. Create the venv with `python3.12 -m venv .venv` |
+| `Missing GEMINI_API_KEY` | In Studio: fill in the secret. Locally: `set -a; source .env; set +a` |
+| 403 or permission error from Gemini | Enable billing for the key's Google Cloud project |
+| `Gemini returned no image` with a message | The prompt was blocked by safety filters or answered with text only. Rephrase it |
+| 429 errors | The block retries rate limits and server errors with backoff. For big batches, raise your Gemini quota or run several smaller jobs |
+| `does not support image size ...` | That model doesn't support the option. See the model table in [Parameters](#parameters) |
+| Upload fails with `success: false` | Read the `files[].error` message. The Ingestion API reports per-file errors with HTTP 200 |
+| Images arrive but no live preview | The `x-synthetic-data-job-id` header is missing. Studio passes the job ID automatically; don't remove `--synthetic-data-job-id` from `transform.py` |
+| `push` fails with a plan or permission error | Custom blocks need an Enterprise organization, and you must be a member |
+
+## Notes for developers
+
+- `google-genai` is pinned to `3.9.0`. The Interactions API raises its errors from the SDK's private `google.genai._interactions_errors` module, so run the tests after upgrading the SDK.
+- The client uses `api_version="v1beta"`, because Nano Banana 3's `background`, `mime_type` and `8K` options require it.
+- To add a new parameter: add it to `parameters.json`, add an `argparse` flag with the same `param` name in `transform.py`, and add it to the upload metadata. `tests/test_transform.py` checks that the two files match.
+
+## License and credits
+
+- Code structure based on [edgeimpulse/synthetic-data-block-astra](https://github.com/edgeimpulse/synthetic-data-block-astra) (Clear BSD, see `LICENSE`).
+- Nano Banana 3 API details from Google's [Gemini cookbook](https://github.com/google-gemini/cookbook/blob/main/quickstarts/Get_Started_Nano_Banana.ipynb).
+- Images you generate are subject to Google's Gemini API terms. Check them before you use generated data commercially.

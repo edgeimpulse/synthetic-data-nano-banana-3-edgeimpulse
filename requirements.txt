@@ -1,0 +1,2 @@
+google-genai==3.9.0
+requests==2.32.3

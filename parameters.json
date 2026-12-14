@@ -1,0 +1,171 @@
+{
+    "version": 1,
+    "type": "synthetic-data",
+    "info": {
+        "name": "Nano Banana 3 Synthetic Data",
+        "description": "Generate synthetic images with Google Nano Banana 3 through the Gemini API"
+    },
+    "parameters": [
+        {
+            "name": "Gemini API Key",
+            "value": "",
+            "type": "secret",
+            "help": "A paid-tier Gemini API key with access to the Nano Banana models.",
+            "param": "GEMINI_API_KEY"
+        },
+        {
+            "name": "Prompt",
+            "value": "A photo of a factory worker wearing a hard hat",
+            "type": "string",
+            "help": "Description used to generate each image.",
+            "param": "prompt",
+            "multiline": true
+        },
+        {
+            "name": "Label",
+            "value": "hard_hat",
+            "type": "string",
+            "help": "Label assigned to generated images in Edge Impulse.",
+            "param": "label"
+        },
+        {
+            "name": "Number of images",
+            "value": 3,
+            "type": "int",
+            "help": "Number of distinct images to generate.",
+            "param": "images"
+        },
+        {
+            "name": "Model",
+            "value": "gemini-nano-banana-3",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "Nano Banana 3 (up to 8K, transparency)",
+                    "value": "gemini-nano-banana-3"
+                },
+                {
+                    "label": "Nano Banana 2.1 (up to 4K)",
+                    "value": "gemini-nano-banana-2.1"
+                },
+                {
+                    "label": "Nano Banana 2 Lite (1K only, fastest)",
+                    "value": "gemini-3.1-flash-lite-image"
+                }
+            ],
+            "help": "Gemini image model used to generate each image.",
+            "param": "model"
+        },
+        {
+            "name": "Image size",
+            "value": "1K",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "1K",
+                    "value": "1K"
+                },
+                {
+                    "label": "2K",
+                    "value": "2K"
+                },
+                {
+                    "label": "4K",
+                    "value": "4K"
+                },
+                {
+                    "label": "8K (Nano Banana 3 only)",
+                    "value": "8K"
+                }
+            ],
+            "help": "Output resolution tier. Edge Impulse resizes images to the impulse input size, so 1K is usually enough.",
+            "param": "image-size"
+        },
+        {
+            "name": "Aspect ratio",
+            "value": "1:1",
+            "type": "select",
+            "valid": [
+                "1:1",
+                "2:3",
+                "3:2",
+                "3:4",
+                "4:3",
+                "4:5",
+                "5:4",
+                "9:16",
+                "16:9",
+                "21:9",
+                "1:4",
+                "4:1",
+                "1:8",
+                "8:1"
+            ],
+            "help": "Aspect ratio of the generated images.",
+            "param": "aspect-ratio"
+        },
+        {
+            "name": "Background",
+            "value": "opaque",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "Opaque",
+                    "value": "opaque"
+                },
+                {
+                    "label": "Transparent RGBA PNG (Nano Banana 3 only)",
+                    "value": "transparent"
+                },
+                {
+                    "label": "Auto (Nano Banana 3 only)",
+                    "value": "auto"
+                }
+            ],
+            "help": "Opaque suits most training data. Transparent produces cut-out objects for compositing.",
+            "param": "background"
+        },
+        {
+            "name": "Thinking level",
+            "value": "medium",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "Minimal (fastest)",
+                    "value": "minimal"
+                },
+                {
+                    "label": "Medium (not on Nano Banana 2 Lite)",
+                    "value": "medium"
+                },
+                {
+                    "label": "High (better object counts and layout)",
+                    "value": "high"
+                }
+            ],
+            "help": "How much visual reasoning the model does before rendering.",
+            "param": "thinking-level"
+        },
+        {
+            "name": "Upload to category",
+            "value": "split",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "Split 80/20 between training and testing",
+                    "value": "split"
+                },
+                {
+                    "label": "Training",
+                    "value": "training"
+                },
+                {
+                    "label": "Testing",
+                    "value": "testing"
+                }
+            ],
+            "help": "Category used when uploading generated images.",
+            "param": "upload-category"
+        }
+    ]
+}
