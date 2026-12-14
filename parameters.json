@@ -166,6 +166,13 @@
             ],
             "help": "Category used when uploading generated images.",
             "param": "upload-category"
+        },
+        {
+            "name": "Verbose logs",
+            "value": false,
+            "type": "boolean",
+            "help": "Print detailed logs to debug a job: environment, request settings, model text and upload responses. API keys are never printed.",
+            "param": "verbose"
         }
     ]
 }

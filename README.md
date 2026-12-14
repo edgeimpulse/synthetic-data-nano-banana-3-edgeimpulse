@@ -53,6 +53,7 @@ Each image gets metadata you can filter on in **Data acquisition**:
 | Background | `--background` | `opaque` | `transparent` gives cut-out RGBA PNGs. `transparent` and `auto` need Nano Banana 3 |
 | Thinking level | `--thinking-level` | `medium` | `minimal` is fastest. `high` is better at exact object counts and layout |
 | Upload to category | `--upload-category` | `split` | `split` (80/20 training/testing), `training`, `testing` |
+| Verbose logs | `--verbose` | off | Prints environment, request settings, model text and upload responses to debug a job. API keys are never printed |
 
 Not every model supports every option. The block checks this **before** it calls Gemini, so a bad combination never costs you a request:
 
@@ -268,6 +269,7 @@ Start with 3–5 images, check them, then run larger batches.
 | 429 errors | The block retries rate limits and server errors with backoff. For big batches, raise your Gemini quota or run several smaller jobs |
 | `does not support image size ...` | That model doesn't support the option. See the model table in [Parameters](#parameters) |
 | Upload fails with `success: false` | Read the `files[].error` message. The Ingestion API reports per-file errors with HTTP 200 |
+| Log stops at `Generating image 1 of N...` | The block is waiting for Gemini. It prints `...still waiting for Gemini (Ns)` every 15 s and the error if a request fails. Turn on **Verbose logs** and run 1 image. If nothing comes back for minutes, check your Gemini quota and billing in Google AI Studio |
 | Images arrive but no live preview | The `x-synthetic-data-job-id` header is missing. Studio passes the job ID automatically; don't remove `--synthetic-data-job-id` from `transform.py` |
 | `push` fails with a plan or permission error | Custom blocks need an Enterprise organization, and you must be a member |
 

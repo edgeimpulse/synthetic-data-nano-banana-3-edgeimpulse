@@ -3,11 +3,14 @@
 Run from the repository root with: python -m unittest discover tests
 """
 import base64
+import io
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -158,12 +161,41 @@ class TransformTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "synthetic-data-job-id"):
             transform.main(args, client=fake_client())
 
+    def test_verbose_logs_never_print_api_keys(self):
+        secret = "AIzaSy-super-secret-key-123"
+        client = fake_client(interaction())
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": secret}), redirect_stdout(out):
+            transform.main(self.base_args("--images", "1", "--skip-upload", "--verbose", "true"), client=client)
+        logs = out.getvalue()
+        self.assertIn("[verbose] GEMINI_API_KEY: set", logs)
+        self.assertIn("Gemini answered in", logs)
+        self.assertNotIn(secret, logs)
+        self.assertNotIn("ei_test", logs)
+
+    def test_verbose_accepts_bare_flag_and_false(self):
+        self.assertTrue(transform.parse_arguments(["--prompt", "x", "--label", "y", "--images", "1", "--verbose"]).verbose)
+        self.assertFalse(transform.parse_arguments(["--prompt", "x", "--label", "y", "--images", "1", "--verbose", "false"]).verbose)
+        self.assertFalse(transform.parse_arguments(["--prompt", "x", "--label", "y", "--images", "1"]).verbose)
+
+    def test_heartbeat_logs_while_waiting(self):
+        class SlowInteractions(FakeInteractions):
+            def create(self, **request):
+                time.sleep(0.25)
+                return super().create(**request)
+
+        client = SimpleNamespace(interactions=SlowInteractions([interaction()]))
+        out = io.StringIO()
+        with mock.patch.object(transform, "HEARTBEAT_SECONDS", 0.05), redirect_stdout(out):
+            transform.main(self.base_args("--images", "1", "--skip-upload"), client=client)
+        self.assertIn("still waiting for Gemini", out.getvalue())
+
     def test_parameters_json_matches_argparse(self):
         params = json.loads((Path(__file__).resolve().parents[1] / "parameters.json").read_text())
         self.assertEqual(params["type"], "synthetic-data")
         parser_flags = {
             "prompt", "label", "images", "model", "image-size", "aspect-ratio",
-            "background", "thinking-level", "upload-category",
+            "background", "thinking-level", "upload-category", "verbose",
         }
         non_secret = {p["param"] for p in params["parameters"] if p["type"] != "secret"}
         self.assertEqual(non_secret, parser_flags)

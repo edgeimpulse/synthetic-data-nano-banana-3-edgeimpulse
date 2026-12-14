@@ -4,13 +4,17 @@ import binascii
 import json
 import os
 import re
+import platform
 import sys
+import threading
 import time
+import traceback
 import uuid
 from pathlib import Path
 
 import requests
 from google import genai
+from google.genai import version as genai_version
 from google.genai import errors as genai_errors
 # client.interactions raises its own error hierarchy, only exposed from this
 # private module. requirements.txt pins google-genai so the import stays stable.
@@ -50,6 +54,47 @@ MODELS = {
 MAX_ATTEMPTS = 4
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 REQUEST_TIMEOUT_SECONDS = 300
+HEARTBEAT_SECONDS = 15
+
+VERBOSE = False
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def debug(message):
+    if VERBOSE:
+        log(f"[verbose] {message}")
+
+
+def str_to_bool(value):
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+class Heartbeat:
+    """Prints a line every few seconds while a slow call is running, so Studio logs don't go quiet."""
+
+    def __init__(self, message):
+        self.message = message
+        self.started = time.monotonic()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        while not self._stop.wait(HEARTBEAT_SECONDS):
+            log(f"  ...{self.message} ({self.elapsed():.0f}s)")
+
+    def elapsed(self):
+        return time.monotonic() - self.started
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join()
 
 
 def parse_arguments(argv=None):
@@ -109,6 +154,15 @@ def parse_arguments(argv=None):
         "--skip-upload",
         action="store_true",
         help="Generate local images without uploading them to Edge Impulse",
+    )
+    # Accepts both "--verbose" and "--verbose true/false".
+    parser.add_argument(
+        "--verbose",
+        nargs="?",
+        const="true",
+        default="false",
+        type=str_to_bool,
+        help="Print detailed logs (never prints API keys)",
     )
     # Studio can pass extra transformation block arguments; ignore the ones we don't use.
     args, _ = parser.parse_known_args(argv)
@@ -190,11 +244,19 @@ def build_request(args, prompt):
 def generate_image(client, request):
     """Calls the Interactions API and returns (image bytes, interaction id)."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        log(f"  Attempt {attempt}/{MAX_ATTEMPTS}: calling {request['model']} "
+            f"(timeout {request['timeout']}s per request)...")
         try:
-            interaction = client.interactions.create(**request)
+            with Heartbeat(f"still waiting for Gemini, attempt {attempt}") as heartbeat:
+                interaction = client.interactions.create(**request)
         except (genai_errors.APIError, interactions_errors.GeminiNextGenAPIClientError) as error:
             status = getattr(error, "status_code", None) or getattr(error, "code", None)
             reason = getattr(error, "message", None) or str(error)
+            log(f"  Gemini request failed after {heartbeat.elapsed():.1f}s: "
+                f"{type(error).__name__} ({status or 'no HTTP status'}): {reason}")
+            body = getattr(error, "body", None) or getattr(error, "details", None)
+            if body:
+                debug(f"Error body: {str(body)[:2000]}")
             retryable = (
                 status in RETRYABLE_STATUS_CODES
                 or isinstance(error, interactions_errors.APIConnectionError)
@@ -204,15 +266,24 @@ def generate_image(client, request):
                     f"Gemini image generation failed ({status or 'connection error'}): {reason}"
                 ) from error
             delay = 2 ** attempt
-            print(f"Gemini request failed ({status or reason}), retrying in {delay}s...", flush=True)
+            log(f"  Retrying in {delay}s...")
             time.sleep(delay)
             continue
+
+        log(f"  Gemini answered in {heartbeat.elapsed():.1f}s "
+            f"(status={getattr(interaction, 'status', None)}, id={getattr(interaction, 'id', None)})")
+        output_text = getattr(interaction, "output_text", None)
+        if output_text:
+            debug(f"Model text: {output_text[:2000]}")
+        interaction_errors = getattr(interaction, "errors", None)
+        if interaction_errors:
+            log(f"  Gemini reported errors: {interaction_errors}")
 
         output_image = getattr(interaction, "output_image", None)
         data = getattr(output_image, "data", None) if output_image else None
         if not data:
             # Usually a safety block or a text-only answer. Report what the model said.
-            details = getattr(interaction, "output_text", None) or "no text returned"
+            details = output_text or interaction_errors or "no text returned"
             raise RuntimeError(
                 f"Gemini returned no image (status={interaction.status}): {details}"
             )
@@ -244,6 +315,7 @@ def upload_image(ingestion_url, project_api_key, upload_category, label, filenam
         )
 
     payload = response.json()
+    debug(f"Ingestion response: {json.dumps(payload)[:2000]}")
     files = payload.get("files", []) if isinstance(payload, dict) else []
     if (
         not isinstance(payload, dict)
@@ -260,8 +332,21 @@ def safe_filename_part(label):
     return re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_") or "image"
 
 
+def log_environment(args, request):
+    debug(f"Python {platform.python_version()}, google-genai {genai_version.__version__}")
+    gemini_key = os.getenv("GEMINI_API_KEY") or ""
+    debug(f"GEMINI_API_KEY: {'set (' + str(len(gemini_key)) + ' chars)' if gemini_key else 'NOT SET'}")
+    debug(f"EI_PROJECT_API_KEY: {'set' if os.getenv('EI_PROJECT_API_KEY') else 'NOT SET'}")
+    debug(f"EI_INGESTION_HOST: {os.getenv('EI_INGESTION_HOST', '(default edgeimpulse.com)')}, "
+          f"EI_PROJECT_ID: {os.getenv('EI_PROJECT_ID', '(not set)')}, "
+          f"synthetic data job ID: {args.synthetic_data_job_id}")
+    debug(f"Request: {json.dumps({k: v for k, v in request.items() if k != 'input'})}")
+
+
 def main(argv=None, client=None):
+    global VERBOSE
     args = parse_arguments(argv)
+    VERBOSE = args.verbose
     # Studio passes multiline prompts with escaped newlines.
     prompt = args.prompt.replace("\\n", "\n").strip()
     if not prompt:
@@ -293,11 +378,13 @@ def main(argv=None, client=None):
     ingestion_url = get_ingestion_url(os.getenv("EI_INGESTION_HOST", "edgeimpulse.com"))
     request = build_request(args, prompt)
 
-    print(f"Model: {args.model}, size: {args.image_size}, aspect ratio: {args.aspect_ratio}")
-    print(f"Prompt: {prompt}\n", flush=True)
+    log(f"Model: {args.model}, size: {args.image_size}, aspect ratio: {args.aspect_ratio}, "
+        f"thinking: {args.thinking_level}")
+    log(f"Prompt: {prompt}\n")
+    log_environment(args, request)
 
     for image_index in range(args.images):
-        print(f"Generating image {image_index + 1} of {args.images}...", flush=True)
+        log(f"Generating image {image_index + 1} of {args.images}...")
         image_bytes, interaction_id = generate_image(client, request)
         extension, mime_type = detect_image_format(image_bytes)
         filename = f"{safe_filename_part(label)}.{uuid.uuid4().hex[:12]}.{extension}"
@@ -305,7 +392,7 @@ def main(argv=None, client=None):
         output_path.write_bytes(image_bytes)
 
         if args.skip_upload:
-            print(f"Saved {output_path}")
+            log(f"Saved {output_path}")
             continue
 
         metadata = {
@@ -332,12 +419,19 @@ def main(argv=None, client=None):
             metadata,
             args.synthetic_data_job_id,
         )
-        print(f"Uploaded {filename}")
+        log(f"Uploaded {filename} ({len(image_bytes) // 1024} KB)")
 
 
 if __name__ == "__main__":
     try:
         main()
     except (requests.RequestException, RuntimeError, ValueError) as error:
+        # stdout as well as stderr, so the reason always shows up in the Studio job log.
+        print(f"Nano Banana synthetic data generation failed: {error}", flush=True)
         print(f"Nano Banana synthetic data generation failed: {error}", file=sys.stderr)
+        sys.exit(1)
+    except Exception:
+        # Unexpected error (for example an SDK change): print the full traceback to the job log.
+        print("Nano Banana synthetic data generation failed with an unexpected error:", flush=True)
+        traceback.print_exc(file=sys.stdout)
         sys.exit(1)
