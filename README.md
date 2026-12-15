@@ -6,7 +6,7 @@
 
 Generate labeled training images with Google **Nano Banana 3** (`gemini-nano-banana-3`) straight from Edge Impulse Studio. Write a prompt, pick a label and a number of images, and the block creates the images with the Gemini API and adds them to your project.
 
-Use it when you don't have enough real images yet: rare defects, safety gear, products that don't exist yet, or extra variation (lighting, angles, backgrounds) for a class that's too small.
+Use it when you don't have enough real images yet: rare defects, safety gear, products that don't exist yet, rubber ducks, or extra variation (lighting, angles, backgrounds) for a class that's too small.
 
 ```
  Studio: Data acquisition > Synthetic data
@@ -151,8 +151,8 @@ See the [Edge Impulse CLI installation guide](https://docs.edgeimpulse.com/tools
 ### 3. Get the code
 
 ```bash
-git clone https://github.com/mpous/edgeimpulse-nano-banana-3-synthetic-data.git
-cd edgeimpulse-nano-banana-3-synthetic-data
+git clone https://github.com/edgeimpulse/synthetic-data-nano-banana-3-edgeimpulse.git
+cd synthetic-data-nano-banana-3-edgeimpulse
 ```
 
 ### 4. Test locally with Python (no Docker needed)
@@ -208,8 +208,6 @@ docker run --rm -e GEMINI_API_KEY -e EI_PROJECT_API_KEY \
 
 The job ID is a placeholder. In Studio, Edge Impulse passes the real one, which links the images to the job's live preview.
 
-> **Company laptops:** if Docker Desktop signs you out with "Membership in the [...] organization is required", your administrators require a company Docker account. Sign in with your work account or ask IT for a license. You can still do step 4 and push (step 6) without Docker.
-
 ### 6. Push the block to your organization
 
 From the repository folder:
@@ -248,10 +246,22 @@ Start with 3–5 images, check them, then run larger batches.
 
 ### 8. Train your model
 
-1. Run one job per class: for example `hard_hat` and `no_hard_hat`, with matching prompts.
+1. Run one job per class: for example `rubber-ducky` with matching prompts.
+
+<img width="1024" alt="Dataset with the synthetic images made with Nano Banana 3" src="https://github.com/user-attachments/assets/96b715d7-3069-4ee6-8fe0-d7242787ed6a" />
+
+
 2. **Mix synthetic and real data.** Train on both, and keep your **test set real** if you can (set **Upload to category** to `training`) so the accuracy you see reflects the real world.
+
+<img width="1024" alt="Create Impulse" src="https://github.com/user-attachments/assets/4691990d-6e6d-45ac-95e5-14944360e1bd" />
+
 3. Create an impulse with an image input, an **Image** processing block and a classification or object detection learning block. For object detection, label the bounding boxes in **Labeling queue** (or with an AI labeling block).
+
+<img width="1024" alt="Generate features" src="https://github.com/user-attachments/assets/6aabb4d6-f125-4b8a-83ec-7783ade7f2d5" />
+
 4. Train, test, then deploy to your device.
+
+<img width="1024" alt="Train the model" src="https://github.com/user-attachments/assets/3979f3eb-9558-4524-b408-0f626849dc38" />
 
 ## Tips for good synthetic data
 
