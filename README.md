@@ -73,7 +73,7 @@ Not every model supports every option. The block checks this **before** it calls
 
 ### 0. Prerequisites
 
-- An **Edge Impulse Enterprise** organization. Custom synthetic data blocks are an Enterprise feature, and you need to be a member of the organization you push to.
+- An [Edge Impulse](https://edgeimp.com/nano-banana3) Enterprise organization. Custom synthetic data blocks are an Enterprise feature, and you need to be a member of the organization you push to.
 - A **Gemini API key with billing enabled** (step 1).
 - **macOS, Linux or Windows** with Node.js, for the Edge Impulse CLI (step 2).
 - **Python 3.11+** to test the block locally (`google-genai` 3.9 requires it).
@@ -241,6 +241,8 @@ In your organization, the block now appears under **Custom blocks**, where you c
 3. Paste your Gemini API key into **Gemini API Key**.
 4. Write the prompt, set the label and the number of images, and pick the model and size.
 5. Start the job. Images appear in the preview as they're generated and are added to your dataset with the label and the training/testing category you chose.
+
+<img width="1024" alt="Synthetic Data Block" src="https://github.com/user-attachments/assets/67f94e6f-5788-46c5-ac63-efec0779b37b" />
 
 Start with 3–5 images, check them, then run larger batches.
 
