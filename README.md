@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/header.png" width="100%" alt="Nano Banana 3 synthetic data block in Edge Impulse Studio: the Synthetic data page and a generated image of rubber ducks">
+</p>
+
 # Nano Banana 3 synthetic data block for Edge Impulse
 
 Generate labeled training images with Google **Nano Banana 3** (`gemini-nano-banana-3`) straight from Edge Impulse Studio. Write a prompt, pick a label and a number of images, and the block creates the images with the Gemini API and adds them to your project.
