@@ -3,6 +3,7 @@ import base64
 import binascii
 import json
 import os
+import random
 import re
 import platform
 import sys
@@ -11,6 +12,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from google import genai
@@ -50,6 +52,24 @@ MODELS = {
         "format_fields": False,
     },
 }
+
+# Where the reference image comes from. "prompt" sends text only.
+IMAGE_SOURCES = {"prompt", "dataset", "url-or-path"}
+REFERENCE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
+# Inline images travel inside the request body. Keep them well under Gemini's request limit.
+MAX_REFERENCE_BYTES = 15 * 1024 * 1024
+MAX_DATASET_CANDIDATES = 1000
 
 MAX_ATTEMPTS = 4
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -133,6 +153,28 @@ def parse_arguments(argv=None):
         default="medium",
         choices=["minimal", "medium", "high"],
         help="Visual thinking level used before rendering",
+    )
+    parser.add_argument(
+        "--image-source",
+        default="prompt",
+        choices=sorted(IMAGE_SOURCES),
+        help="prompt: text only. dataset: reference images from this project. "
+             "url-or-path: reference image from a URL, file or folder",
+    )
+    parser.add_argument(
+        "--sample-ids",
+        default="",
+        help="Comma-separated sample IDs used as references (image source: dataset)",
+    )
+    parser.add_argument(
+        "--sample-label",
+        default="",
+        help="Pick a random training sample with this label for each image (image source: dataset)",
+    )
+    parser.add_argument(
+        "--reference",
+        default="",
+        help="https:// URL, image file or folder of images (image source: url-or-path)",
     )
     parser.add_argument(
         "--upload-category",
@@ -220,6 +262,192 @@ def detect_image_format(image_bytes):
     if image_bytes.startswith(b"\xff\xd8\xff"):
         return "jpg", "image/jpeg"
     raise RuntimeError("Gemini returned data that is not a PNG or JPEG image")
+
+
+def mime_type_for_path(path):
+    mime_type = REFERENCE_MIME_TYPES.get(path.suffix.lower())
+    if not mime_type:
+        raise RuntimeError(
+            f"Unsupported reference image type: {path.name} "
+            f"(supported: {', '.join(sorted(REFERENCE_MIME_TYPES))})"
+        )
+    return mime_type
+
+
+def check_reference_size(name, image_bytes):
+    if not image_bytes:
+        raise RuntimeError(f"Reference image {name} is empty")
+    if len(image_bytes) > MAX_REFERENCE_BYTES:
+        raise RuntimeError(
+            f"Reference image {name} is {len(image_bytes) // (1024 * 1024)} MB. "
+            f"Use images under {MAX_REFERENCE_BYTES // (1024 * 1024)} MB."
+        )
+
+
+def redact_url(url):
+    """Drops the query string and fragment, which can hold signed URL tokens."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def get_studio_api_url():
+    return os.getenv("EI_API_ENDPOINT", "https://studio.edgeimpulse.com/v1").rstrip("/")
+
+
+def studio_get(path, project_api_key, params=None):
+    response = requests.get(
+        f"{get_studio_api_url()}{path}",
+        headers={"x-api-key": project_api_key},
+        params=params,
+        timeout=60,
+    )
+    if not response.ok:
+        raise RuntimeError(
+            f"Edge Impulse API request failed ({response.status_code}): {response_error(response)}"
+        )
+    return response
+
+
+def get_project_id(project_api_key):
+    project_id = os.getenv("EI_PROJECT_ID")
+    if project_id:
+        return project_id
+    # Outside Studio: a project API key only lists its own project.
+    projects = studio_get("/api/projects", project_api_key).json().get("projects") or []
+    if not projects:
+        raise RuntimeError("Could not find the project for EI_PROJECT_API_KEY")
+    return str(projects[0]["id"])
+
+
+class ReferenceImages:
+    """Picks the reference image sent with each request, and loads each one only once."""
+
+    def __init__(self, args, project_api_key):
+        self.source = args.image_source
+        self.project_api_key = project_api_key
+        self.cache = {}
+        self.candidates = []
+
+        if self.source == "dataset":
+            if not project_api_key:
+                raise RuntimeError("Image source 'dataset' needs EI_PROJECT_API_KEY")
+            self.project_id = get_project_id(project_api_key)
+            self.candidates = self._dataset_candidates(args.sample_ids, args.sample_label)
+        elif self.source == "url-or-path":
+            self.candidates = self._url_or_path_candidates(args.reference.strip())
+
+    def describe(self):
+        if self.source == "prompt":
+            return "none, text prompt only"
+        if self.source == "dataset":
+            return f"{len(self.candidates)} dataset sample(s) from project {self.project_id}"
+        kind, value = self.candidates[0]
+        if kind == "url":
+            return f"1 image from {redact_url(value)}"
+        if len(self.candidates) == 1:
+            return f"1 image from {value}"
+        return f"{len(self.candidates)} images from a folder"
+
+    def _dataset_candidates(self, sample_ids, sample_label):
+        ids = [part.strip() for part in sample_ids.split(",") if part.strip()]
+        if any(not sample_id.isdigit() for sample_id in ids):
+            raise RuntimeError(f"--sample-ids must be numbers separated by commas, got '{sample_ids}'")
+        if ids:
+            return [("dataset", sample_id) for sample_id in ids]
+
+        label = sample_label.strip()
+        if not label:
+            raise RuntimeError("Image source 'dataset' needs sample IDs or a sample label")
+        # Training samples only: references taken from the test set would leak into training.
+        samples = studio_get(
+            f"/api/{self.project_id}/raw-data",
+            self.project_api_key,
+            params={
+                "category": "training",
+                "labels": json.dumps([label]),
+                "excludeSensors": "true",
+                "limit": MAX_DATASET_CANDIDATES,
+                "sortBy": "random",
+            },
+        ).json().get("samples") or []
+        ids = [str(sample["id"]) for sample in samples if sample.get("chartType") == "image"]
+        if not ids:
+            raise RuntimeError(f"No training images with label '{label}' in project {self.project_id}")
+        return [("dataset", sample_id) for sample_id in ids]
+
+    def _url_or_path_candidates(self, reference):
+        if not reference:
+            raise RuntimeError("Image source 'url-or-path' needs --reference")
+        if reference.startswith(("http://", "https://")):
+            return [("url", reference)]
+
+        path = Path(reference)
+        if path.is_file():
+            mime_type_for_path(path)
+            return [("path", str(path))]
+        if path.is_dir():
+            files = sorted(
+                str(item) for item in path.rglob("*")
+                if item.is_file() and item.suffix.lower() in REFERENCE_MIME_TYPES
+            )
+            if not files:
+                raise RuntimeError(f"No images in folder {reference}")
+            return [("path", item) for item in files]
+        raise RuntimeError(
+            f"Reference {reference} does not exist. For a bucket, mount it when you "
+            "edit the block in Studio and use the /mnt/s3fs/<bucket>/... path."
+        )
+
+    def pick(self):
+        """Returns (image bytes, mime type, metadata) or None for text-only prompts."""
+        if not self.candidates:
+            return None
+        candidate = random.choice(self.candidates)
+        if candidate not in self.cache:
+            self.cache[candidate] = self._load(*candidate)
+        return self.cache[candidate]
+
+    def _load(self, kind, value):
+        if kind == "dataset":
+            response = studio_get(f"/api/{self.project_id}/raw-data/{value}/image", self.project_api_key)
+            image_bytes = response.content
+            mime_type = response.headers.get("Content-Type", "").split(";")[0].strip()
+            if not mime_type.startswith("image/"):
+                raise RuntimeError(f"Sample {value} is not an image (Content-Type: {mime_type or 'none'})")
+            name = f"sample {value}"
+            metadata = {"reference_source": "dataset", "reference": value}
+        elif kind == "url":
+            response = requests.get(value, timeout=60)
+            if not response.ok:
+                raise RuntimeError(f"Could not download {redact_url(value)} ({response.status_code})")
+            image_bytes = response.content
+            mime_type = response.headers.get("Content-Type", "").split(";")[0].strip()
+            if not mime_type.startswith("image/"):
+                mime_type = REFERENCE_MIME_TYPES.get(Path(urlsplit(value).path).suffix.lower(), "")
+            if not mime_type:
+                raise RuntimeError(f"{redact_url(value)} did not return an image")
+            name = redact_url(value)
+            metadata = {"reference_source": "url", "reference": name}
+        else:
+            path = Path(value)
+            image_bytes = path.read_bytes()
+            mime_type = mime_type_for_path(path)
+            name = path.name
+            metadata = {"reference_source": "path", "reference": path.name}
+
+        check_reference_size(name, image_bytes)
+        debug(f"Loaded reference {name} ({len(image_bytes) // 1024} KB, {mime_type})")
+        return image_bytes, mime_type, metadata
+
+
+def build_input(prompt, reference):
+    if reference is None:
+        return prompt
+    image_bytes, mime_type, _ = reference
+    return [
+        {"type": "image", "data": base64.b64encode(image_bytes).decode(), "mime_type": mime_type},
+        {"type": "text", "text": prompt},
+    ]
 
 
 def build_request(args, prompt):
@@ -378,14 +606,20 @@ def main(argv=None, client=None):
     ingestion_url = get_ingestion_url(os.getenv("EI_INGESTION_HOST", "edgeimpulse.com"))
     request = build_request(args, prompt)
 
+    references = ReferenceImages(args, project_api_key)
+
     log(f"Model: {args.model}, size: {args.image_size}, aspect ratio: {args.aspect_ratio}, "
         f"thinking: {args.thinking_level}")
+    log(f"Reference images: {references.describe()}")
     log(f"Prompt: {prompt}\n")
     log_environment(args, request)
 
     for image_index in range(args.images):
         log(f"Generating image {image_index + 1} of {args.images}...")
-        image_bytes, interaction_id = generate_image(client, request)
+        reference = references.pick()
+        if reference:
+            log(f"  Reference: {reference[2]['reference_source']} {reference[2]['reference']}")
+        image_bytes, interaction_id = generate_image(client, {**request, "input": build_input(prompt, reference)})
         extension, mime_type = detect_image_format(image_bytes)
         filename = f"{safe_filename_part(label)}.{uuid.uuid4().hex[:12]}.{extension}"
         output_path = output_directory / filename
@@ -407,6 +641,8 @@ def main(argv=None, client=None):
             metadata["background"] = args.background
         if interaction_id:
             metadata["interaction_id"] = interaction_id
+        if reference:
+            metadata.update(reference[2])
 
         upload_image(
             ingestion_url,

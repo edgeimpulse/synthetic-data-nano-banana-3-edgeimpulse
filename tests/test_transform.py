@@ -196,6 +196,7 @@ class TransformTests(unittest.TestCase):
         parser_flags = {
             "prompt", "label", "images", "model", "image-size", "aspect-ratio",
             "background", "thinking-level", "upload-category", "verbose",
+            "image-source", "sample-ids", "sample-label", "reference",
         }
         non_secret = {p["param"] for p in params["parameters"] if p["type"] != "secret"}
         self.assertEqual(non_secret, parser_flags)
@@ -204,6 +205,141 @@ class TransformTests(unittest.TestCase):
                 continue
             values = [v["value"] if isinstance(v, dict) else v for v in p["valid"]]
             self.assertIn(str(p["value"]), values, p["param"])
+
+
+def image_response(data, content_type):
+    return mock.Mock(ok=True, status_code=200, content=data, headers={"Content-Type": content_type})
+
+
+class ReferenceImageTests(unittest.TestCase):
+    def setUp(self):
+        self.out = tempfile.mkdtemp()
+        self.env = mock.patch.dict(os.environ, {
+            "EI_PROJECT_API_KEY": "ei_test",
+            "EI_PROJECT_ID": "77",
+            "EI_API_ENDPOINT": "https://studio.edgeimpulse.com/v1",
+        }, clear=False)
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+
+    def run_main(self, *extra, client=None, images="1"):
+        client = client or fake_client(*[interaction() for _ in range(int(images))])
+        args = ["--prompt", "Add a crack", "--label", "crack", "--images", images,
+                "--out-directory", self.out, "--synthetic-data-job-id", "42", *extra]
+        with mock.patch.object(transform.requests, "post", return_value=ok_upload_response()) as post:
+            transform.main(args, client=client)
+        return client, post
+
+    def assert_image_input(self, request, image_bytes, mime_type):
+        image_part, text_part = request["input"]
+        self.assertEqual(image_part, {
+            "type": "image", "data": base64.b64encode(image_bytes).decode(), "mime_type": mime_type,
+        })
+        self.assertEqual(text_part, {"type": "text", "text": "Add a crack"})
+
+    def test_prompt_source_sends_text_only(self):
+        client, _ = self.run_main()
+        self.assertEqual(client.interactions.calls[0]["input"], "Add a crack")
+
+    def test_reference_file(self):
+        path = Path(self.out) / "ok_part.jpg"
+        path.write_bytes(JPEG)
+        client, post = self.run_main("--image-source", "url-or-path", "--reference", str(path))
+        self.assert_image_input(client.interactions.calls[0], JPEG, "image/jpeg")
+        metadata = json.loads(post.call_args.kwargs["headers"]["x-metadata"])
+        self.assertEqual((metadata["reference_source"], metadata["reference"]), ("path", "ok_part.jpg"))
+
+    def test_reference_folder_loads_each_file_once(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / "a.png").write_bytes(PNG)
+        (folder / "b.jpg").write_bytes(JPEG)
+        (folder / "notes.txt").write_text("not an image")
+        with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=lambda p: PNG if p.suffix == ".png" else JPEG) as read:
+            client, _ = self.run_main("--image-source", "url-or-path", "--reference", str(folder), images="6")
+        sent = {call["input"][0]["mime_type"] for call in client.interactions.calls}
+        self.assertTrue(sent <= {"image/png", "image/jpeg"})
+        self.assertLessEqual(read.call_count, 2)
+
+    def test_reference_url_redacts_signed_query(self):
+        url = "https://bucket.example.com/refs/ok.png?X-Amz-Signature=secret-token"
+        out = io.StringIO()
+        with mock.patch.object(transform.requests, "get", return_value=image_response(PNG, "image/png")) as get, \
+                redirect_stdout(out):
+            client, post = self.run_main("--image-source", "url-or-path", "--reference", url)
+        self.assertEqual(get.call_args.args[0], url)
+        self.assert_image_input(client.interactions.calls[0], PNG, "image/png")
+        metadata = json.loads(post.call_args.kwargs["headers"]["x-metadata"])
+        self.assertEqual(metadata["reference"], "https://bucket.example.com/refs/ok.png")
+        self.assertNotIn("secret-token", out.getvalue() + json.dumps(metadata))
+
+    def test_dataset_sample_ids(self):
+        with mock.patch.object(transform.requests, "get", return_value=image_response(JPEG, "image/jpeg")) as get:
+            client, post = self.run_main("--image-source", "dataset", "--sample-ids", "123, 456", images="3")
+        urls = {call.args[0] for call in get.call_args_list}
+        self.assertTrue(urls <= {
+            "https://studio.edgeimpulse.com/v1/api/77/raw-data/123/image",
+            "https://studio.edgeimpulse.com/v1/api/77/raw-data/456/image",
+        })
+        self.assertEqual(get.call_args.kwargs["headers"], {"x-api-key": "ei_test"})
+        self.assert_image_input(client.interactions.calls[0], JPEG, "image/jpeg")
+        metadata = json.loads(post.call_args.kwargs["headers"]["x-metadata"])
+        self.assertEqual(metadata["reference_source"], "dataset")
+        self.assertIn(metadata["reference"], {"123", "456"})
+
+    def test_dataset_label_lists_training_images_only(self):
+        listing = mock.Mock(ok=True, json=lambda: {"success": True, "samples": [
+            {"id": 9, "chartType": "image"}, {"id": 10, "chartType": "chart"},
+        ]})
+
+        def fake_get(url, **kwargs):
+            return listing if url.endswith("/raw-data") else image_response(PNG, "image/png")
+
+        with mock.patch.object(transform.requests, "get", side_effect=fake_get) as get:
+            client, post = self.run_main("--image-source", "dataset", "--sample-label", "ok_tread")
+        params = get.call_args_list[0].kwargs["params"]
+        self.assertEqual(params["category"], "training")
+        self.assertEqual(json.loads(params["labels"]), ["ok_tread"])
+        self.assertEqual(get.call_args_list[1].args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/9/image")
+        metadata = json.loads(post.call_args.kwargs["headers"]["x-metadata"])
+        self.assertEqual(metadata["reference"], "9")
+
+    def test_dataset_project_id_from_api_key_outside_studio(self):
+        os.environ.pop("EI_PROJECT_ID")
+
+        def fake_get(url, **kwargs):
+            if url.endswith("/api/projects"):
+                return mock.Mock(ok=True, json=lambda: {"success": True, "projects": [{"id": 5}]})
+            return image_response(PNG, "image/png")
+
+        with mock.patch.object(transform.requests, "get", side_effect=fake_get) as get:
+            self.run_main("--image-source", "dataset", "--sample-ids", "1")
+        self.assertEqual(get.call_args.args[0], "https://studio.edgeimpulse.com/v1/api/5/raw-data/1/image")
+
+    def test_reference_errors(self):
+        cases = [
+            (("--image-source", "dataset"), "sample IDs or a sample label"),
+            (("--image-source", "dataset", "--sample-ids", "12,abc"), "must be numbers"),
+            (("--image-source", "url-or-path"), "needs --reference"),
+            (("--image-source", "url-or-path", "--reference", "/mnt/s3fs/missing/ok"), "mount it"),
+        ]
+        for extra, message in cases:
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, message):
+                self.run_main(*extra, client=fake_client())
+
+    def test_dataset_label_without_images(self):
+        empty = mock.Mock(ok=True, json=lambda: {"success": True, "samples": []})
+        with mock.patch.object(transform.requests, "get", return_value=empty), \
+                self.assertRaisesRegex(RuntimeError, "No training images with label 'ok'"):
+            self.run_main("--image-source", "dataset", "--sample-label", "ok", client=fake_client())
+
+    def test_rejects_large_reference(self):
+        path = Path(self.out) / "huge.png"
+        path.write_bytes(PNG)
+        with mock.patch.object(transform, "MAX_REFERENCE_BYTES", 10), \
+                self.assertRaisesRegex(RuntimeError, "Use images under"):
+            self.run_main("--image-source", "url-or-path", "--reference", str(path))
 
 
 if __name__ == "__main__":

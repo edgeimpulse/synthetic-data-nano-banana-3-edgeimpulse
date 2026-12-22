@@ -8,12 +8,16 @@ Generate labeled training images with Google **Nano Banana 3** (`gemini-nano-ban
 
 Use it when you don't have enough real images yet: rare defects, safety gear, products that don't exist yet, rubber ducks, or extra variation (lighting, angles, backgrounds) for a class that's too small.
 
+You can generate from the prompt alone, or give Nano Banana 3 a **reference image** and describe the change. The reference can be an image already in your project's dataset, or a new one from a URL or a bucket. See [Reference images](#reference-images).
+
 ```
  Studio: Data acquisition > Synthetic data
     │  prompt, label, model, size, ...  +  Gemini API key (secret)
+    │  optional reference image: dataset sample, URL or bucket path
     ▼
  transform.py (Docker container in Edge Impulse)
     │  1. client.interactions.create(model="gemini-nano-banana-3", ...)
+    │     with the prompt, plus the reference image if there is one
     │  2. check the image is a valid PNG/JPEG
     │  3. upload it with the Ingestion API (label + metadata + job ID)
     ▼
@@ -31,16 +35,17 @@ Each image gets metadata you can filter on in **Data acquisition**:
 | `thinking_level` | `medium` |
 | `background` | `opaque` (Nano Banana 3 only) |
 | `interaction_id` | ID of the Gemini request, for tracing |
+| `reference_source` / `reference` | `dataset` / `123`, `url` / `https://.../ok.png`, or `path` / `ok_01.jpg`. Only when a reference image was used |
 
 ## Files
 
 | File | What it does |
 | --- | --- |
-| `transform.py` | The block: calls Gemini, checks each image, uploads it to Edge Impulse |
+| `transform.py` | The block: loads the optional reference image, calls Gemini, checks each image, uploads it to Edge Impulse |
 | `parameters.json` | Block type (`synthetic-data`) and the form shown in Studio |
 | `Dockerfile` | Python 3.12 slim image that runs `transform.py` |
 | `requirements.txt` | `google-genai` (pinned to 3.9.0) and `requests` |
-| `tests/test_transform.py` | Offline tests with a fake Gemini client and a mocked Ingestion API. No keys needed |
+| `tests/test_transform.py` | Offline tests with a fake Gemini client and mocked Ingestion and Studio APIs. No keys needed |
 | `.env.example` | Template for your API keys when running locally |
 
 ## Parameters
@@ -51,6 +56,10 @@ Each image gets metadata you can filter on in **Data acquisition**:
 | Prompt | `--prompt` | `A photo of a factory worker wearing a hard hat` | Multiline |
 | Label | `--label` | `hard_hat` | Applied to every image of the job |
 | Number of images | `--images` | `3` | One Gemini request per image |
+| Image source | `--image-source` | `prompt` | `prompt` (text only), `dataset` or `url-or-path`. See [Reference images](#reference-images) |
+| Dataset sample IDs | `--sample-ids` | | `dataset` only. Comma-separated, e.g. `123,456` |
+| Dataset sample label | `--sample-label` | | `dataset` only, when sample IDs are empty. Random training samples with this label |
+| Reference image URL or path | `--reference` | | `url-or-path` only. `https://` URL, image file or folder |
 | Model | `--model` | `gemini-nano-banana-3` | Also `gemini-nano-banana-2.1` and `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite) |
 | Image size | `--image-size` | `1K` | `1K`, `2K`, `4K`, `8K` |
 | Aspect ratio | `--aspect-ratio` | `1:1` | 14 ratios, from `1:8` to `8:1` |
@@ -68,6 +77,32 @@ Not every model supports every option. The block checks this **before** it calls
 | Nano Banana 2 Lite | 1K | minimal, high | opaque only |
 
 > **Keep 1K for most projects.** Studio resizes images to the impulse input size (often 96×96 or 160×160), so 4K and 8K images cost more and take longer without making the model better.
+
+## Reference images
+
+With **Image source** set to anything other than `prompt`, each request sends one reference image together with the prompt, and Nano Banana 3 edits it. Write the prompt as an instruction: `Add a small hairline crack near the edge of the part. Keep the part, background, lighting and camera angle the same.`
+
+| Image source | Where the image comes from | Fill in |
+| --- | --- | --- |
+| `prompt` | No reference. Text-to-image from the prompt alone | Nothing |
+| `dataset` | Images already in this project | **Dataset sample IDs** (from **Data acquisition**, e.g. `123,456`), or a **Dataset sample label** such as `ok_tread` |
+| `url-or-path` | A new image that isn't in the project | **Reference image URL or path**: an `https://` URL, or a file or folder in a mounted bucket, e.g. `/mnt/s3fs/my-bucket/ok/` |
+
+How it picks the image:
+
+- With several IDs, a label or a folder, **each generated image uses one reference at random**, so a 20-image job spreads over your references. Each reference is downloaded only once per job.
+- **A label only picks training samples.** A reference taken from the test set would put near-copies of test images into training and inflate your accuracy.
+- Synthetic data blocks have no file upload field. For a new image, put it behind a URL or in an organization bucket. Mount buckets when you edit the block in Studio. A signed URL works, and its query string (the signature) is never logged or stored in the metadata.
+- Reference images must be PNG, JPEG, WebP, HEIC, HEIF, GIF, BMP or TIFF, and under 15 MB.
+- Only the generated image is uploaded, with the **Label** of the job. Bounding boxes from a dataset sample are not copied, because the edit can move or change objects.
+
+Locally, `dataset` uses your `EI_PROJECT_API_KEY` to read the project, and finds the project ID from the key:
+
+```bash
+python transform.py --image-source dataset --sample-label ok_tread \
+    --prompt 'Add a small tread non-fill defect. Keep everything else the same.' \
+    --label tread_non_fill --images 2 --skip-upload
+```
 
 ## Step by step
 
@@ -238,6 +273,7 @@ In your organization, the block now appears under **Custom blocks**, where you c
 2. Go to **Data acquisition > Synthetic data** and select **Nano Banana 3 Synthetic Data**.
 3. Paste your Gemini API key into **Gemini API Key**.
 4. Write the prompt, set the label and the number of images, and pick the model and size.
+   To edit an existing image, set **Image source** and fill in the matching field ([Reference images](#reference-images)).
 5. Start the job. Images appear in the preview as they're generated and are added to your dataset with the label and the training/testing category you chose.
 
 <img width="1024" alt="Synthetic Data Block" src="https://github.com/user-attachments/assets/67f94e6f-5788-46c5-ac63-efec0779b37b" />
@@ -269,6 +305,7 @@ Start with 3–5 images, check them, then run larger batches.
 - **Describe the camera your device has.** `low-resolution grayscale camera image` is closer to a microcontroller camera than a glossy photo.
 - **Use `high` thinking** when the prompt depends on exact counts or placement, for example `three screws on a conveyor belt`.
 - **Use a transparent background** to create cut-out objects you can paste onto real backgrounds. Don't mention `white background` or `checkerboard` in those prompts. Google's guide says it confuses the alpha channel.
+- **Start from real images for defects.** Use **Image source** `dataset` with your defect-free label, and ask for one defect per prompt. The part, lighting and camera then match your real data.
 - **Spot-check every batch.** Remove images with the wrong object, wrong count or visible artifacts before you train.
 
 ## Troubleshooting
@@ -287,12 +324,18 @@ Start with 3–5 images, check them, then run larger batches.
 | Upload fails with `success: false` | Read the `files[].error` message. The Ingestion API reports per-file errors with HTTP 200 |
 | Log stops at `Generating image 1 of N...` | The block is waiting for Gemini. It prints `...still waiting for Gemini (Ns)` every 15 s and the error if a request fails. Turn on **Verbose logs** and run 1 image. If nothing comes back for minutes, check your Gemini quota and billing in Google AI Studio |
 | Images arrive but no live preview | The `x-synthetic-data-job-id` header is missing. Studio passes the job ID automatically; don't remove `--synthetic-data-job-id` from `transform.py` |
+| `Reference ... does not exist` | The bucket isn't mounted or the path is wrong. Edit the block in Studio, add the bucket mount, and use the `/mnt/s3fs/<bucket>/...` path |
+| `No training images with label ...` | The label is spelled differently, or its images are only in the test set |
+| `Edge Impulse API request failed (401)` | Locally, `EI_PROJECT_API_KEY` is missing or belongs to another project |
+| The result ignores the reference image | Say what to keep in the prompt (`Keep the part, background and lighting the same`) and describe only the change |
 | `push` fails with a plan or permission error | Custom blocks need an Enterprise organization, and you must be a member |
 
 ## Notes for developers
 
 - `google-genai` is pinned to `3.9.0`. The Interactions API raises its errors from the SDK's private `google.genai._interactions_errors` module, so run the tests after upgrading the SDK.
 - The client uses `api_version="v1beta"`, because Nano Banana 3's `background`, `mime_type` and `8K` options require it.
+- Reference images are sent as an `input` list: one `image` part (base64 `data` and `mime_type`) followed by a `text` part with the prompt. The SDK wraps the list in a `user_input` step.
+- `dataset` references use the Studio API (`EI_API_ENDPOINT`, `EI_PROJECT_ID`): `GET /api/{projectId}/raw-data` to list samples by label and `GET /api/{projectId}/raw-data/{sampleId}/image` to download each one.
 - To add a new parameter: add it to `parameters.json`, add an `argparse` flag with the same `param` name in `transform.py`, and add it to the upload metadata. `tests/test_transform.py` checks that the two files match.
 
 ## License and credits

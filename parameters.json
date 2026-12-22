@@ -17,7 +17,7 @@
             "name": "Prompt",
             "value": "A photo of a factory worker wearing a hard hat",
             "type": "string",
-            "help": "Description used to generate each image.",
+            "help": "Description used to generate each image. With a reference image, describe the change, e.g. 'Add a small crack near the edge. Keep everything else the same.'",
             "param": "prompt",
             "multiline": true
         },
@@ -34,6 +34,48 @@
             "type": "int",
             "help": "Number of distinct images to generate.",
             "param": "images"
+        },
+        {
+            "name": "Image source",
+            "value": "prompt",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "Text prompt only",
+                    "value": "prompt"
+                },
+                {
+                    "label": "Reference image from this project's dataset",
+                    "value": "dataset"
+                },
+                {
+                    "label": "Reference image from a URL or bucket path",
+                    "value": "url-or-path"
+                }
+            ],
+            "help": "Generate from the prompt alone, or edit a reference image with the prompt.",
+            "param": "image-source"
+        },
+        {
+            "name": "Dataset sample IDs",
+            "value": "",
+            "type": "string",
+            "help": "Image source 'dataset' only. Comma-separated sample IDs, e.g. 123,456. Each image uses one at random.",
+            "param": "sample-ids"
+        },
+        {
+            "name": "Dataset sample label",
+            "value": "",
+            "type": "string",
+            "help": "Image source 'dataset' only, used when sample IDs are empty. Each image uses a random training sample with this label.",
+            "param": "sample-label"
+        },
+        {
+            "name": "Reference image URL or path",
+            "value": "",
+            "type": "string",
+            "help": "Image source 'url-or-path' only. An https:// URL, or a file or folder in a mounted bucket (/mnt/s3fs/<bucket>/...). With a folder, each image uses one at random.",
+            "param": "reference"
         },
         {
             "name": "Model",
