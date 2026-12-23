@@ -177,7 +177,7 @@ def parse_arguments(argv=None):
     parser.add_argument(
         "--sample-ids",
         default="",
-        help="Comma-separated sample IDs used as references (image source: dataset)",
+        help="Comma-separated sample names (as shown in Data acquisition) or IDs used as references",
     )
     parser.add_argument(
         "--sample-label",
@@ -259,6 +259,8 @@ def response_error(response):
     error = payload.get("error") if isinstance(payload, dict) else None
     if isinstance(error, dict):
         return error.get("message") or error.get("code") or json.dumps(error)
+    if isinstance(error, str) and error:
+        return error
     return json.dumps(payload)
 
 
@@ -332,6 +334,13 @@ def get_project_id(project_api_key):
     return str(projects[0]["id"])
 
 
+def sample_labels(sample):
+    """Lowercase labels of a sample, including bounding box labels."""
+    labels = [sample.get("label")] + [box.get("label") for box in sample.get("boundingBoxes") or []]
+    labels += sample.get("structuredLabelsList") or []
+    return {str(label).strip().lower() for label in labels if label}
+
+
 class ReferenceImages:
     """Picks the reference image sent with each request, and loads each one only once."""
 
@@ -348,7 +357,7 @@ class ReferenceImages:
             sample_ids = "" if self.source == "dataset-label" else args.sample_ids
             sample_label = "" if self.source == "dataset-ids" else args.sample_label
             if self.source == "dataset-ids" and not sample_ids.strip():
-                raise RuntimeError("Image source 'dataset-ids' needs --sample-ids")
+                raise RuntimeError("Image source 'dataset-ids' needs --sample-ids (sample names)")
             if self.source == "dataset-label" and not sample_label.strip():
                 raise RuntimeError("Image source 'dataset-label' needs --sample-label")
             self.project_id = get_project_id(project_api_key)
@@ -369,31 +378,63 @@ class ReferenceImages:
         return f"{len(self.candidates)} images from a folder"
 
     def _dataset_candidates(self, sample_ids, sample_label):
-        ids = [part.strip() for part in sample_ids.split(",") if part.strip()]
-        if any(not sample_id.isdigit() for sample_id in ids):
-            raise RuntimeError(f"--sample-ids must be numbers separated by commas, got '{sample_ids}'")
-        if ids:
-            return [("dataset", sample_id) for sample_id in ids]
+        names = [part.strip() for part in sample_ids.split(",") if part.strip()]
+        if names:
+            return [("dataset", self._find_sample(name)) for name in names]
 
         label = sample_label.strip()
         if not label:
-            raise RuntimeError("Image source 'dataset' needs sample IDs or a sample label")
+            raise RuntimeError("Image source 'dataset' needs sample names or a sample label")
+        # Exact label first: the server filters it, so large projects are covered too.
+        ids = [str(sample["id"]) for sample in self._training_images(labels=json.dumps([label]))]
+        if ids:
+            return [("dataset", sample_id) for sample_id in ids]
+
+        # Then ignore case, and look at bounding box labels for object detection projects.
+        samples = self._training_images()
+        ids = [str(sample["id"]) for sample in samples if label.lower() in sample_labels(sample)]
+        if ids:
+            return [("dataset", sample_id) for sample_id in ids]
+        found = sorted({name for sample in samples for name in sample_labels(sample)})
+        raise RuntimeError(
+            f"No training images with label '{label}' in project {self.project_id}. "
+            + (f"Labels found: {', '.join(found[:20])}" if found else "The training set has no images.")
+        )
+
+    def _training_images(self, **params):
         # Training samples only: references taken from the test set would leak into training.
         samples = studio_get(
             f"/api/{self.project_id}/raw-data",
             self.project_api_key,
             params={
                 "category": "training",
-                "labels": json.dumps([label]),
+                "dataType": "image",
                 "excludeSensors": "true",
                 "limit": MAX_DATASET_CANDIDATES,
                 "sortBy": "random",
+                **params,
             },
         ).json().get("samples") or []
-        ids = [str(sample["id"]) for sample in samples if sample.get("chartType") == "image"]
-        if not ids:
-            raise RuntimeError(f"No training images with label '{label}' in project {self.project_id}")
-        return [("dataset", sample_id) for sample_id in ids]
+        return [sample for sample in samples if sample.get("chartType") == "image"]
+
+    def _find_sample(self, name):
+        """Returns the ID of the training image with this name (as shown in Data acquisition) or ID."""
+        # The filename filter matches part of the name, so an exact match wins.
+        matches = self._training_images(filename=name)
+        exact = [sample for sample in matches if str(sample.get("filename", "")).lower() == name.lower()]
+        if len(exact) == 1:
+            return str(exact[0]["id"])
+        if not exact and name.isdigit():
+            return name
+        if len(matches) == 1:
+            return str(matches[0]["id"])
+        if matches:
+            names = ", ".join(sorted({str(sample.get("filename")) for sample in exact or matches})[:5])
+            raise RuntimeError(f"'{name}' matches more than one training image ({names}). Use the full name.")
+        raise RuntimeError(
+            f"No training image named '{name}' in project {self.project_id}. "
+            "Copy the sample name from the Data acquisition list."
+        )
 
     def _url_or_path_candidates(self, reference):
         if not reference:
@@ -429,7 +470,10 @@ class ReferenceImages:
 
     def _load(self, kind, value):
         if kind == "dataset":
-            response = studio_get(f"/api/{self.project_id}/raw-data/{value}/image", self.project_api_key)
+            try:
+                response = studio_get(f"/api/{self.project_id}/raw-data/{value}/image", self.project_api_key)
+            except RuntimeError as error:
+                raise RuntimeError(f"{error}. Use the sample name from the Data acquisition list.") from None
             image_bytes = response.content
             mime_type = response.headers.get("Content-Type", "").split(";")[0].strip()
             if not mime_type.startswith("image/"):
@@ -686,9 +730,8 @@ if __name__ == "__main__":
     try:
         main()
     except (requests.RequestException, RuntimeError, ValueError) as error:
-        # stdout as well as stderr, so the reason always shows up in the Studio job log.
+        # stdout only: Studio shows both streams in the job log, so stderr would print it twice.
         print(f"Nano Banana synthetic data generation failed: {error}", flush=True)
-        print(f"Nano Banana synthetic data generation failed: {error}", file=sys.stderr)
         sys.exit(1)
     except Exception:
         # Unexpected error (for example an SDK change): print the full traceback to the job log.

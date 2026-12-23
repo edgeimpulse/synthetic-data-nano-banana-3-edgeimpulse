@@ -23,7 +23,7 @@
                     "value": "prompt"
                 },
                 {
-                    "label": "Image from this project: sample IDs",
+                    "label": "Image from this project: sample names",
                     "value": "dataset-ids"
                 },
                 {
@@ -39,11 +39,11 @@
             "param": "image-source"
         },
         {
-            "name": "Sample IDs",
+            "name": "Sample names",
             "value": "",
             "type": "string",
-            "placeholder": "123, 456",
-            "help": "IDs of the reference images in Data acquisition, separated by commas. Each generated image uses one of them at random.",
+            "placeholder": "normal.4f2a1b, normal.9c3d2e",
+            "help": "Names of training images as shown in the Data acquisition list, separated by commas. Numeric sample IDs also work. Each generated image uses one of them at random.",
             "param": "sample-ids",
             "showIf": {
                 "parameter": "image-source",
@@ -56,7 +56,7 @@
             "value": "",
             "type": "string",
             "placeholder": "ok_part",
-            "help": "Label of the reference images. Each generated image uses a random training sample with this label.",
+            "help": "Label of the reference images, in any case. Each generated image uses a random training image with this label (or with a bounding box with this label).",
             "param": "sample-label",
             "showIf": {
                 "parameter": "image-source",

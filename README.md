@@ -54,8 +54,8 @@ Each image gets metadata you can filter on in **Data acquisition**:
 | --- | --- | --- | --- |
 | Gemini API Key | `GEMINI_API_KEY` (env) | | Secret. Paid-tier key, see [step 1](#1-get-a-gemini-api-key) |
 | Image source | `--image-source` | `prompt` | `prompt`, `dataset-ids`, `dataset-label` or `url-or-path`. See [Reference images](#reference-images) |
-| Sample IDs | `--sample-ids` | | Shown for `dataset-ids`. Comma-separated, e.g. `123,456` |
-| Sample label | `--sample-label` | | Shown for `dataset-label`. Random training samples with this label |
+| Sample names | `--sample-ids` | | Shown for `dataset-ids`. Names from the Data acquisition list, comma-separated, e.g. `normal.4f2a1b, normal.9c3d2e`. Numeric sample IDs also work |
+| Sample label | `--sample-label` | | Shown for `dataset-label`. Random training images with this label, in any case |
 | Reference image URL or path | `--reference` | | Shown for `url-or-path`. `https://` URL, image file or folder |
 | Prompt | `--prompt` | `A photo of a factory worker wearing a hard hat` | Shown for `prompt`. Required, multiline |
 | Edit instruction | `--edit-prompt` | empty | Shown for the reference image sources. Optional, multiline. Empty creates variations of the reference |
@@ -88,7 +88,7 @@ Pick the **Image source** first. Studio then shows only the fields that source n
 | Image source (Studio) | Value | Where the image comes from | Fields shown |
 | --- | --- | --- | --- |
 | Text prompt only | `prompt` | No reference. Text-to-image | **Prompt** (required) |
-| Image from this project: sample IDs | `dataset-ids` | Images already in this project | **Sample IDs**, e.g. `123,456` |
+| Image from this project: sample names | `dataset-ids` | Training images already in this project | **Sample names**, e.g. `normal.4f2a1b, normal.9c3d2e` |
 | Image from this project: random sample with a label | `dataset-label` | Random training images with a label | **Sample label**, e.g. `ok_tread` |
 | New image: URL or bucket path | `url-or-path` | An image that isn't in the project | **Reference image URL or path**: `https://...`, or a file or folder in a mounted bucket such as `/mnt/s3fs/my-bucket/ok/` |
 
@@ -97,12 +97,14 @@ With a reference image, each request sends the image together with the **Edit in
 - **Describe the change** to edit the image: `Add a small hairline crack near the edge of the part. Keep the part, background, lighting and camera angle the same.`
 - **Leave it empty** to create more images like the reference. The block then asks for a realistic photo of the same scene with the same object and condition, and a slightly different angle, lighting and background.
 
-> **No image picker.** Synthetic data block forms only support text, number, dropdown, checkbox, bucket, dataset and secret fields. None of them can list the samples of a project, so you type the sample IDs (or a label) instead. The `dataset` field type lists organization datasets, not project samples.
+> **No image picker.** Synthetic data block forms only support text, number, dropdown, checkbox, bucket, dataset and secret fields. None of them can list the samples of a project, so you type the sample names (or a label) instead. The `dataset` field type lists organization datasets, not project samples.
 
 How it picks the image:
 
-- With several IDs, a label or a folder, **each generated image uses one reference at random**, so a 20-image job spreads over your references. Each reference is downloaded only once per job.
-- **A label only picks training samples.** A reference taken from the test set would put near-copies of test images into training and inflate your accuracy.
+- With several names, a label or a folder, **each generated image uses one reference at random**, so a 20-image job spreads over your references. Each reference is downloaded only once per job.
+- **Sample names** are the names in the **Sample name** column of Data acquisition, for example `normal.4f2a1b`. Part of a name works when it matches only one image. A number that isn't a sample name is used as a sample ID.
+- **Labels** match in any case, so `normal` finds `Normal`. In object detection projects, a label also matches images with a bounding box of that label. If no image matches, the job log lists the labels it found.
+- **Only training images are used**, for names and labels. A reference taken from the test set would put near-copies of test images into training and inflate your accuracy.
 - Synthetic data blocks have no file upload field. For a new image, put it behind a URL or in an organization bucket. Mount buckets when you edit the block in Studio. A signed URL works, and its query string (the signature) is never logged or stored in the metadata.
 - Reference images must be PNG, JPEG, WebP, HEIC, HEIF, GIF, BMP or TIFF, and under 15 MB.
 - Only the generated image is uploaded, with the **Label** of the job. Bounding boxes from a dataset sample are not copied, because the edit can move or change objects.
@@ -347,7 +349,7 @@ Start with 3–5 images, check them, then run larger batches.
 - The client uses `api_version="v1beta"`, because Nano Banana 3's `background`, `mime_type` and `8K` options require it.
 - Each source only reads its own fields. Studio can still pass the values of hidden fields, so `--prompt` is ignored for reference sources and `--sample-label` is ignored for `dataset-ids`.
 - Reference images are sent as an `input` list: one `image` part (base64 `data` and `mime_type`) followed by a `text` part with the edit instruction. The SDK wraps the list in a `user_input` step.
-- Dataset references use the Studio API (`EI_API_ENDPOINT`, `EI_PROJECT_ID`): `GET /api/{projectId}/raw-data` to list samples by label and `GET /api/{projectId}/raw-data/{sampleId}/image` to download each one.
+- Dataset references use the Studio API (`EI_API_ENDPOINT`, `EI_PROJECT_ID`): `GET /api/{projectId}/raw-data` (`category=training`, `dataType=image`) to find samples by name (`filename`) or label, and `GET /api/{projectId}/raw-data/{sampleId}/image` to download each one.
 - To add a new parameter: add it to `parameters.json`, add an `argparse` flag with the same `param` name in `transform.py`, and add it to the upload metadata. `tests/test_transform.py` checks that the two files match.
 
 ## License and credits

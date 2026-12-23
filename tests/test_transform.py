@@ -234,6 +234,26 @@ def image_response(data, content_type):
     return mock.Mock(ok=True, status_code=200, content=data, headers={"Content-Type": content_type})
 
 
+def fake_studio(samples, image=PNG, mime_type="image/png"):
+    """requests.get stand-in: filters the sample listing like Studio does, and serves images."""
+    def get(url, params=None, **kwargs):
+        if url.endswith("/api/projects"):
+            return mock.Mock(ok=True, json=lambda: {"success": True, "projects": [{"id": 5}]})
+        if url.endswith("/image"):
+            return image_response(image, mime_type)
+        found = [s for s in samples if s.get("category", "training") == params["category"]]
+        if "labels" in params:
+            found = [s for s in found if s.get("label") in json.loads(params["labels"])]
+        if "filename" in params:
+            found = [s for s in found if params["filename"] in s.get("filename", "")]
+        return mock.Mock(ok=True, json=lambda: {"success": True, "samples": found})
+    return get
+
+
+def image_sample(sample_id, filename="", label="", **extra):
+    return {"id": sample_id, "filename": filename, "label": label, "chartType": "image", **extra}
+
+
 class ReferenceImageTests(unittest.TestCase):
     def setUp(self):
         self.out = tempfile.mkdtemp()
@@ -282,18 +302,14 @@ class ReferenceImageTests(unittest.TestCase):
         self.assertEqual(client.interactions.calls[0]["input"][1]["text"], transform.DEFAULT_EDIT_PROMPT)
 
     def test_dataset_ids_source_ignores_hidden_label(self):
-        with mock.patch.object(transform.requests, "get", return_value=image_response(PNG, "image/png")) as get:
-            self.run_main("--image-source", "dataset-ids", "--sample-ids", "5", "--sample-label", "ok")
-        self.assertEqual([c.args[0] for c in get.call_args_list],
-                         ["https://studio.edgeimpulse.com/v1/api/77/raw-data/5/image"])
+        studio = fake_studio([image_sample(5, "ok.a1", "ok")])
+        with mock.patch.object(transform.requests, "get", side_effect=studio) as get:
+            self.run_main("--image-source", "dataset-ids", "--sample-ids", "ok.a1", "--sample-label", "other")
+        self.assertNotIn("labels", get.call_args_list[0].kwargs["params"])
+        self.assertEqual(get.call_args_list[-1].args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/5/image")
 
     def test_dataset_label_source_ignores_hidden_ids(self):
-        listing = mock.Mock(ok=True, json=lambda: {"success": True, "samples": [{"id": 8, "chartType": "image"}]})
-
-        def fake_get(url, **kwargs):
-            return listing if url.endswith("/raw-data") else image_response(PNG, "image/png")
-
-        with mock.patch.object(transform.requests, "get", side_effect=fake_get) as get:
+        with mock.patch.object(transform.requests, "get", side_effect=fake_studio([image_sample(8, label="ok")])) as get:
             self.run_main("--image-source", "dataset-label", "--sample-label", "ok", "--sample-ids", "5")
         self.assertEqual(get.call_args_list[-1].args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/8/image")
 
@@ -328,11 +344,18 @@ class ReferenceImageTests(unittest.TestCase):
         self.assertEqual(metadata["reference"], "https://bucket.example.com/refs/ok.png")
         self.assertNotIn("secret-token", out.getvalue() + json.dumps(metadata))
 
-    def test_dataset_sample_ids(self):
-        with mock.patch.object(transform.requests, "get", return_value=image_response(JPEG, "image/jpeg")) as get:
-            client, post = self.run_main("--image-source", "dataset", "--sample-ids", "123, 456", images="3")
-        urls = {call.args[0] for call in get.call_args_list}
-        self.assertTrue(urls <= {
+    def test_dataset_sample_names(self):
+        studio = fake_studio([
+            image_sample(123, "ok.4f2a1b", "ok"),
+            image_sample(456, "ok.9c3d2e", "ok"),
+            image_sample(789, "ok.9c3d2e.copy", "ok"),
+        ], JPEG, "image/jpeg")
+        with mock.patch.object(transform.requests, "get", side_effect=studio) as get:
+            client, post = self.run_main("--image-source", "dataset", "--sample-ids", "ok.4f2a1b, ok.9c3d2e", images="3")
+        params = get.call_args_list[0].kwargs["params"]
+        self.assertEqual((params["category"], params["dataType"]), ("training", "image"))
+        downloads = {c.args[0] for c in get.call_args_list if c.args[0].endswith("/image")}
+        self.assertTrue(downloads <= {
             "https://studio.edgeimpulse.com/v1/api/77/raw-data/123/image",
             "https://studio.edgeimpulse.com/v1/api/77/raw-data/456/image",
         })
@@ -342,41 +365,72 @@ class ReferenceImageTests(unittest.TestCase):
         self.assertEqual(metadata["reference_source"], "dataset")
         self.assertIn(metadata["reference"], {"123", "456"})
 
+    def test_dataset_partial_name_and_numeric_id(self):
+        studio = fake_studio([image_sample(31, "normal.ab12", "normal"), image_sample(32, "normal.cd12", "normal")])
+        with mock.patch.object(transform.requests, "get", side_effect=studio) as get:
+            self.run_main("--image-source", "dataset-ids", "--sample-ids", "ab12")
+        self.assertEqual(get.call_args.args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/31/image")
+        # "12" is part of both names but not a full name, so it is a sample ID.
+        with mock.patch.object(transform.requests, "get", side_effect=studio) as get:
+            self.run_main("--image-source", "dataset-ids", "--sample-ids", "12")
+        self.assertEqual(get.call_args.args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/12/image")
+
+    def test_dataset_name_errors(self):
+        studio = fake_studio([image_sample(31, "normal.ab12"), image_sample(32, "normal.cd12")])
+        cases = [("normal", "matches more than one"), ("scratch", "No training image named 'scratch'")]
+        for name, message in cases:
+            with self.subTest(name=name), mock.patch.object(transform.requests, "get", side_effect=studio), \
+                    self.assertRaisesRegex(RuntimeError, message):
+                self.run_main("--image-source", "dataset-ids", "--sample-ids", name, client=fake_client())
+
+    def test_dataset_unknown_id_hints_at_names(self):
+        def get(url, params=None, **kwargs):
+            if url.endswith("/image"):
+                return mock.Mock(ok=False, status_code=404, json=lambda: {"success": False, "error": "No sample found with ID 1"})
+            return fake_studio([])(url, params=params, **kwargs)
+
+        with mock.patch.object(transform.requests, "get", side_effect=get), \
+                self.assertRaisesRegex(RuntimeError, "ID 1. Use the sample name"):
+            self.run_main("--image-source", "dataset-ids", "--sample-ids", "1", client=fake_client())
+
     def test_dataset_label_lists_training_images_only(self):
-        listing = mock.Mock(ok=True, json=lambda: {"success": True, "samples": [
-            {"id": 9, "chartType": "image"}, {"id": 10, "chartType": "chart"},
-        ]})
-
-        def fake_get(url, **kwargs):
-            return listing if url.endswith("/raw-data") else image_response(PNG, "image/png")
-
-        with mock.patch.object(transform.requests, "get", side_effect=fake_get) as get:
-            client, post = self.run_main("--image-source", "dataset", "--sample-label", "ok_tread")
+        studio = fake_studio([
+            image_sample(9, label="ok_tread"),
+            {"id": 10, "label": "ok_tread", "chartType": "chart"},
+            image_sample(11, label="ok_tread", category="testing"),
+        ])
+        with mock.patch.object(transform.requests, "get", side_effect=studio) as get:
+            client, post = self.run_main("--image-source", "dataset", "--sample-label", "ok_tread", images="3")
         params = get.call_args_list[0].kwargs["params"]
         self.assertEqual(params["category"], "training")
         self.assertEqual(json.loads(params["labels"]), ["ok_tread"])
-        self.assertEqual(get.call_args_list[1].args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/9/image")
+        downloads = {c.args[0] for c in get.call_args_list if c.args[0].endswith("/image")}
+        self.assertEqual(downloads, {"https://studio.edgeimpulse.com/v1/api/77/raw-data/9/image"})
         metadata = json.loads(post.call_args.kwargs["headers"]["x-metadata"])
         self.assertEqual(metadata["reference"], "9")
 
+    def test_dataset_label_ignores_case_and_reads_bounding_boxes(self):
+        studio = fake_studio([
+            image_sample(1, label="Normal"),
+            image_sample(2, boundingBoxes=[{"label": "NORMAL", "x": 0, "y": 0, "width": 4, "height": 4}]),
+            image_sample(3, label="defect"),
+        ])
+        with mock.patch.object(transform.requests, "get", side_effect=studio) as get:
+            self.run_main("--image-source", "dataset-label", "--sample-label", "normal", images="4")
+        downloads = {c.args[0].split("/")[-2] for c in get.call_args_list if c.args[0].endswith("/image")}
+        self.assertTrue(downloads <= {"1", "2"})
+
     def test_dataset_project_id_from_api_key_outside_studio(self):
         os.environ.pop("EI_PROJECT_ID")
-
-        def fake_get(url, **kwargs):
-            if url.endswith("/api/projects"):
-                return mock.Mock(ok=True, json=lambda: {"success": True, "projects": [{"id": 5}]})
-            return image_response(PNG, "image/png")
-
-        with mock.patch.object(transform.requests, "get", side_effect=fake_get) as get:
+        with mock.patch.object(transform.requests, "get", side_effect=fake_studio([])) as get:
             self.run_main("--image-source", "dataset", "--sample-ids", "1")
         self.assertEqual(get.call_args.args[0], "https://studio.edgeimpulse.com/v1/api/5/raw-data/1/image")
 
     def test_reference_errors(self):
         cases = [
-            (("--image-source", "dataset"), "sample IDs or a sample label"),
+            (("--image-source", "dataset"), "sample names or a sample label"),
             (("--image-source", "dataset-ids"), "needs --sample-ids"),
             (("--image-source", "dataset-label"), "needs --sample-label"),
-            (("--image-source", "dataset", "--sample-ids", "12,abc"), "must be numbers"),
             (("--image-source", "url-or-path"), "needs --reference"),
             (("--image-source", "url-or-path", "--reference", "/mnt/s3fs/missing/ok"), "mount it"),
         ]
@@ -384,11 +438,11 @@ class ReferenceImageTests(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, message):
                 self.run_main(*extra, client=fake_client())
 
-    def test_dataset_label_without_images(self):
-        empty = mock.Mock(ok=True, json=lambda: {"success": True, "samples": []})
-        with mock.patch.object(transform.requests, "get", return_value=empty), \
-                self.assertRaisesRegex(RuntimeError, "No training images with label 'ok'"):
-            self.run_main("--image-source", "dataset", "--sample-label", "ok", client=fake_client())
+    def test_dataset_label_without_images_lists_labels(self):
+        studio = fake_studio([image_sample(1, label="ok"), image_sample(2, label="crack")])
+        with mock.patch.object(transform.requests, "get", side_effect=studio), \
+                self.assertRaisesRegex(RuntimeError, "No training images with label 'normal'.*Labels found: crack, ok"):
+            self.run_main("--image-source", "dataset", "--sample-label", "normal", client=fake_client())
 
     def test_rejects_large_reference(self):
         path = Path(self.out) / "huge.png"
