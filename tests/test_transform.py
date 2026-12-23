@@ -241,7 +241,9 @@ def fake_studio(samples, image=PNG, mime_type="image/png"):
             return mock.Mock(ok=True, json=lambda: {"success": True, "projects": [{"id": 5}]})
         if url.endswith("/image"):
             return image_response(image, mime_type)
-        found = [s for s in samples if s.get("category", "training") == params["category"]]
+        found = [s for s in samples if params["category"] in ("all", s.get("category", "training"))]
+        if "dataType" in params:
+            found = [s for s in found if s.get("dataType", "image") == params["dataType"]]
         if "labels" in params:
             found = [s for s in found if s.get("label") in json.loads(params["labels"])]
         if "filename" in params:
@@ -251,7 +253,8 @@ def fake_studio(samples, image=PNG, mime_type="image/png"):
 
 
 def image_sample(sample_id, filename="", label="", **extra):
-    return {"id": sample_id, "filename": filename, "label": label, "chartType": "image", **extra}
+    # With excludeSensors, Studio reports chartType "table" for images too.
+    return {"id": sample_id, "filename": filename, "label": label, "chartType": "table", **extra}
 
 
 class ReferenceImageTests(unittest.TestCase):
@@ -383,6 +386,12 @@ class ReferenceImageTests(unittest.TestCase):
                     self.assertRaisesRegex(RuntimeError, message):
                 self.run_main("--image-source", "dataset-ids", "--sample-ids", name, client=fake_client())
 
+    def test_dataset_name_in_testing_set_is_explained(self):
+        studio = fake_studio([image_sample(40, "not-normal.a345", "not-normal", category="testing")])
+        with mock.patch.object(transform.requests, "get", side_effect=studio), \
+                self.assertRaisesRegex(RuntimeError, r"not-normal.a345 \(testing\). Only training images"):
+            self.run_main("--image-source", "dataset-ids", "--sample-ids", "not-normal.a345", client=fake_client())
+
     def test_dataset_unknown_id_hints_at_names(self):
         def get(url, params=None, **kwargs):
             if url.endswith("/image"):
@@ -396,7 +405,7 @@ class ReferenceImageTests(unittest.TestCase):
     def test_dataset_label_lists_training_images_only(self):
         studio = fake_studio([
             image_sample(9, label="ok_tread"),
-            {"id": 10, "label": "ok_tread", "chartType": "chart"},
+            {"id": 10, "label": "ok_tread", "chartType": "chart", "dataType": "audio"},
             image_sample(11, label="ok_tread", category="testing"),
         ])
         with mock.patch.object(transform.requests, "get", side_effect=studio) as get:

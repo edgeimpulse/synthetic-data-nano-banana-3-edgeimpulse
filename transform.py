@@ -399,23 +399,28 @@ class ReferenceImages:
         raise RuntimeError(
             f"No training images with label '{label}' in project {self.project_id}. "
             + (f"Labels found: {', '.join(found[:20])}" if found else "The training set has no images.")
+            + self._explain_missing(labels=json.dumps([label]))
         )
+
+    def _list_samples(self, **params):
+        return studio_get(
+            f"/api/{self.project_id}/raw-data",
+            self.project_api_key,
+            params={"excludeSensors": "true", "limit": MAX_DATASET_CANDIDATES, **params},
+        ).json().get("samples") or []
 
     def _training_images(self, **params):
         # Training samples only: references taken from the test set would leak into training.
-        samples = studio_get(
-            f"/api/{self.project_id}/raw-data",
-            self.project_api_key,
-            params={
-                "category": "training",
-                "dataType": "image",
-                "excludeSensors": "true",
-                "limit": MAX_DATASET_CANDIDATES,
-                "sortBy": "random",
-                **params,
-            },
-        ).json().get("samples") or []
-        return [sample for sample in samples if sample.get("chartType") == "image"]
+        # Filter on dataType: with excludeSensors, Studio reports chartType "table" even for images.
+        return self._list_samples(category="training", dataType="image", sortBy="random", **params)
+
+    def _explain_missing(self, **params):
+        """Says where matching samples are when none is a training image, for the error message."""
+        samples = self._list_samples(category="all", **params)
+        if not samples:
+            return ""
+        found = ", ".join(sorted({f"{sample.get('filename')} ({sample.get('category')})" for sample in samples})[:5])
+        return f" Found outside the training images: {found}. Only training images can be references."
 
     def _find_sample(self, name):
         """Returns the ID of the training image with this name (as shown in Data acquisition) or ID."""
@@ -432,8 +437,8 @@ class ReferenceImages:
             names = ", ".join(sorted({str(sample.get("filename")) for sample in exact or matches})[:5])
             raise RuntimeError(f"'{name}' matches more than one training image ({names}). Use the full name.")
         raise RuntimeError(
-            f"No training image named '{name}' in project {self.project_id}. "
-            "Copy the sample name from the Data acquisition list."
+            f"No training image named '{name}' in project {self.project_id}."
+            + (self._explain_missing(filename=name) or " Copy the sample name from the Data acquisition list.")
         )
 
     def _url_or_path_candidates(self, reference):

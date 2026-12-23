@@ -349,7 +349,7 @@ Start with 3–5 images, check them, then run larger batches.
 - The client uses `api_version="v1beta"`, because Nano Banana 3's `background`, `mime_type` and `8K` options require it.
 - Each source only reads its own fields. Studio can still pass the values of hidden fields, so `--prompt` is ignored for reference sources and `--sample-label` is ignored for `dataset-ids`.
 - Reference images are sent as an `input` list: one `image` part (base64 `data` and `mime_type`) followed by a `text` part with the edit instruction. The SDK wraps the list in a `user_input` step.
-- Dataset references use the Studio API (`EI_API_ENDPOINT`, `EI_PROJECT_ID`): `GET /api/{projectId}/raw-data` (`category=training`, `dataType=image`) to find samples by name (`filename`) or label, and `GET /api/{projectId}/raw-data/{sampleId}/image` to download each one.
+- Dataset references use the Studio API (`EI_API_ENDPOINT`, `EI_PROJECT_ID`): `GET /api/{projectId}/raw-data` (`category=training`, `dataType=image`) to find samples by name (`filename`) or label, and `GET /api/{projectId}/raw-data/{sampleId}/image` to download each one. Filter images with `dataType`, not `chartType`: with `excludeSensors=true`, Studio reports `chartType` `table` for images too.
 - To add a new parameter: add it to `parameters.json`, add an `argparse` flag with the same `param` name in `transform.py`, and add it to the upload metadata. `tests/test_transform.py` checks that the two files match.
 
 ## License and credits
