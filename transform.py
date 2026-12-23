@@ -53,8 +53,16 @@ MODELS = {
     },
 }
 
-# Where the reference image comes from. "prompt" sends text only.
-IMAGE_SOURCES = {"prompt", "dataset", "url-or-path"}
+# Where the reference image comes from. "prompt" sends text only. Studio shows one
+# option per source because showIf can only test one value. "dataset" accepts IDs or
+# a label, for command line use.
+IMAGE_SOURCES = {"prompt", "dataset-ids", "dataset-label", "url-or-path", "dataset"}
+DATASET_SOURCES = {"dataset-ids", "dataset-label", "dataset"}
+# Used when a reference image is set and the edit instruction is left empty.
+DEFAULT_EDIT_PROMPT = (
+    "Create a new, realistic photo of the same scene as this image. Keep the main object "
+    "and its condition exactly the same. Vary the camera angle, lighting and background slightly."
+)
 REFERENCE_MIME_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -121,7 +129,12 @@ def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description="Generate a synthetic image dataset with Google Nano Banana 3."
     )
-    parser.add_argument("--prompt", required=True, help="Image generation prompt")
+    parser.add_argument("--prompt", default="", help="Image generation prompt (image source: prompt)")
+    parser.add_argument(
+        "--edit-prompt",
+        default="",
+        help="What to change in the reference image. Empty creates variations of it",
+    )
     parser.add_argument("--label", required=True, help="Label assigned to generated images")
     parser.add_argument("--images", required=True, type=int, help="Number of images to generate")
     parser.add_argument(
@@ -158,8 +171,8 @@ def parse_arguments(argv=None):
         "--image-source",
         default="prompt",
         choices=sorted(IMAGE_SOURCES),
-        help="prompt: text only. dataset: reference images from this project. "
-             "url-or-path: reference image from a URL, file or folder",
+        help="prompt: text only. dataset-ids / dataset-label: reference images from this "
+             "project. url-or-path: reference image from a URL, file or folder",
     )
     parser.add_argument(
         "--sample-ids",
@@ -328,18 +341,25 @@ class ReferenceImages:
         self.cache = {}
         self.candidates = []
 
-        if self.source == "dataset":
+        if self.source in DATASET_SOURCES:
             if not project_api_key:
-                raise RuntimeError("Image source 'dataset' needs EI_PROJECT_API_KEY")
+                raise RuntimeError(f"Image source '{self.source}' needs EI_PROJECT_API_KEY")
+            # Studio can still pass the hidden field of the other dataset option.
+            sample_ids = "" if self.source == "dataset-label" else args.sample_ids
+            sample_label = "" if self.source == "dataset-ids" else args.sample_label
+            if self.source == "dataset-ids" and not sample_ids.strip():
+                raise RuntimeError("Image source 'dataset-ids' needs --sample-ids")
+            if self.source == "dataset-label" and not sample_label.strip():
+                raise RuntimeError("Image source 'dataset-label' needs --sample-label")
             self.project_id = get_project_id(project_api_key)
-            self.candidates = self._dataset_candidates(args.sample_ids, args.sample_label)
+            self.candidates = self._dataset_candidates(sample_ids, sample_label)
         elif self.source == "url-or-path":
             self.candidates = self._url_or_path_candidates(args.reference.strip())
 
     def describe(self):
         if self.source == "prompt":
             return "none, text prompt only"
-        if self.source == "dataset":
+        if self.source in DATASET_SOURCES:
             return f"{len(self.candidates)} dataset sample(s) from project {self.project_id}"
         kind, value = self.candidates[0]
         if kind == "url":
@@ -575,10 +595,14 @@ def main(argv=None, client=None):
     global VERBOSE
     args = parse_arguments(argv)
     VERBOSE = args.verbose
-    # Studio passes multiline prompts with escaped newlines.
-    prompt = args.prompt.replace("\\n", "\n").strip()
-    if not prompt:
-        raise RuntimeError("--prompt must not be empty")
+    # Studio passes multiline prompts with escaped newlines. It can also pass the hidden
+    # prompt field of the other source, so each source only reads its own field.
+    if args.image_source == "prompt":
+        prompt = args.prompt.replace("\\n", "\n").strip()
+        if not prompt:
+            raise RuntimeError("--prompt must not be empty")
+    else:
+        prompt = args.edit_prompt.replace("\\n", "\n").strip() or DEFAULT_EDIT_PROMPT
     label = args.label.strip()
     if not label:
         raise RuntimeError("--label must not be empty")

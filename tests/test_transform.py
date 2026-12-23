@@ -196,7 +196,7 @@ class TransformTests(unittest.TestCase):
         parser_flags = {
             "prompt", "label", "images", "model", "image-size", "aspect-ratio",
             "background", "thinking-level", "upload-category", "verbose",
-            "image-source", "sample-ids", "sample-label", "reference",
+            "image-source", "sample-ids", "sample-label", "reference", "edit-prompt",
         }
         non_secret = {p["param"] for p in params["parameters"] if p["type"] != "secret"}
         self.assertEqual(non_secret, parser_flags)
@@ -205,6 +205,29 @@ class TransformTests(unittest.TestCase):
                 continue
             values = [v["value"] if isinstance(v, dict) else v for v in p["valid"]]
             self.assertIn(str(p["value"]), values, p["param"])
+
+    def test_parameters_json_show_if_and_order(self):
+        params = json.loads((Path(__file__).resolve().parents[1] / "parameters.json").read_text())["parameters"]
+        by_param = {p["param"]: p for p in params}
+        order = [p["param"] for p in params]
+        self.assertLess(order.index("image-source"), order.index("prompt"))
+        sources = {v["value"] for v in by_param["image-source"]["valid"]}
+        self.assertEqual(sources, transform.IMAGE_SOURCES - {"dataset"})
+        for p in params:
+            if "showIf" not in p:
+                continue
+            condition = p["showIf"]
+            self.assertIn(condition["operator"], {"eq", "neq"}, p["param"])
+            self.assertIn(condition["parameter"], by_param, p["param"])
+            self.assertIn(condition["value"], sources, p["param"])
+        expected = {
+            "sample-ids": ("eq", "dataset-ids"), "sample-label": ("eq", "dataset-label"),
+            "reference": ("eq", "url-or-path"), "prompt": ("eq", "prompt"), "edit-prompt": ("neq", "prompt"),
+        }
+        for param, (operator, value) in expected.items():
+            self.assertEqual((by_param[param]["showIf"]["operator"], by_param[param]["showIf"]["value"]),
+                             (operator, value), param)
+        self.assertTrue(by_param["edit-prompt"]["optional"])
 
 
 def image_response(data, content_type):
@@ -226,7 +249,7 @@ class ReferenceImageTests(unittest.TestCase):
 
     def run_main(self, *extra, client=None, images="1"):
         client = client or fake_client(*[interaction() for _ in range(int(images))])
-        args = ["--prompt", "Add a crack", "--label", "crack", "--images", images,
+        args = ["--edit-prompt", "Add a crack", "--label", "crack", "--images", images,
                 "--out-directory", self.out, "--synthetic-data-job-id", "42", *extra]
         with mock.patch.object(transform.requests, "post", return_value=ok_upload_response()) as post:
             transform.main(args, client=client)
@@ -240,8 +263,39 @@ class ReferenceImageTests(unittest.TestCase):
         self.assertEqual(text_part, {"type": "text", "text": "Add a crack"})
 
     def test_prompt_source_sends_text_only(self):
-        client, _ = self.run_main()
-        self.assertEqual(client.interactions.calls[0]["input"], "Add a crack")
+        client, _ = self.run_main("--prompt", "A metal part")
+        self.assertEqual(client.interactions.calls[0]["input"], "A metal part")
+
+    def test_prompt_source_ignores_edit_prompt_and_needs_prompt(self):
+        with self.assertRaisesRegex(RuntimeError, "--prompt must not be empty"):
+            self.run_main(client=fake_client())
+
+    def test_empty_edit_prompt_creates_variations(self):
+        path = Path(self.out) / "ok.png"
+        path.write_bytes(PNG)
+        client = fake_client(interaction())
+        args = ["--image-source", "url-or-path", "--reference", str(path), "--edit-prompt", "",
+                # Hidden in Studio for this source, but it can still be passed.
+                "--prompt", "A photo of a factory worker wearing a hard hat",
+                "--label", "ok", "--images", "1", "--out-directory", self.out, "--skip-upload"]
+        transform.main(args, client=client)
+        self.assertEqual(client.interactions.calls[0]["input"][1]["text"], transform.DEFAULT_EDIT_PROMPT)
+
+    def test_dataset_ids_source_ignores_hidden_label(self):
+        with mock.patch.object(transform.requests, "get", return_value=image_response(PNG, "image/png")) as get:
+            self.run_main("--image-source", "dataset-ids", "--sample-ids", "5", "--sample-label", "ok")
+        self.assertEqual([c.args[0] for c in get.call_args_list],
+                         ["https://studio.edgeimpulse.com/v1/api/77/raw-data/5/image"])
+
+    def test_dataset_label_source_ignores_hidden_ids(self):
+        listing = mock.Mock(ok=True, json=lambda: {"success": True, "samples": [{"id": 8, "chartType": "image"}]})
+
+        def fake_get(url, **kwargs):
+            return listing if url.endswith("/raw-data") else image_response(PNG, "image/png")
+
+        with mock.patch.object(transform.requests, "get", side_effect=fake_get) as get:
+            self.run_main("--image-source", "dataset-label", "--sample-label", "ok", "--sample-ids", "5")
+        self.assertEqual(get.call_args_list[-1].args[0], "https://studio.edgeimpulse.com/v1/api/77/raw-data/8/image")
 
     def test_reference_file(self):
         path = Path(self.out) / "ok_part.jpg"
@@ -320,6 +374,8 @@ class ReferenceImageTests(unittest.TestCase):
     def test_reference_errors(self):
         cases = [
             (("--image-source", "dataset"), "sample IDs or a sample label"),
+            (("--image-source", "dataset-ids"), "needs --sample-ids"),
+            (("--image-source", "dataset-label"), "needs --sample-label"),
             (("--image-source", "dataset", "--sample-ids", "12,abc"), "must be numbers"),
             (("--image-source", "url-or-path"), "needs --reference"),
             (("--image-source", "url-or-path", "--reference", "/mnt/s3fs/missing/ok"), "mount it"),

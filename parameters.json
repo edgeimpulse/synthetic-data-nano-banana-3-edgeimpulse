@@ -14,12 +14,96 @@
             "param": "GEMINI_API_KEY"
         },
         {
+            "name": "Image source",
+            "value": "prompt",
+            "type": "select",
+            "valid": [
+                {
+                    "label": "Text prompt only",
+                    "value": "prompt"
+                },
+                {
+                    "label": "Image from this project: sample IDs",
+                    "value": "dataset-ids"
+                },
+                {
+                    "label": "Image from this project: random sample with a label",
+                    "value": "dataset-label"
+                },
+                {
+                    "label": "New image: URL or bucket path",
+                    "value": "url-or-path"
+                }
+            ],
+            "help": "Generate from a text prompt, or start from a reference image and let Nano Banana 3 edit it or create variations.",
+            "param": "image-source"
+        },
+        {
+            "name": "Sample IDs",
+            "value": "",
+            "type": "string",
+            "placeholder": "123, 456",
+            "help": "IDs of the reference images in Data acquisition, separated by commas. Each generated image uses one of them at random.",
+            "param": "sample-ids",
+            "showIf": {
+                "parameter": "image-source",
+                "operator": "eq",
+                "value": "dataset-ids"
+            }
+        },
+        {
+            "name": "Sample label",
+            "value": "",
+            "type": "string",
+            "placeholder": "ok_part",
+            "help": "Label of the reference images. Each generated image uses a random training sample with this label.",
+            "param": "sample-label",
+            "showIf": {
+                "parameter": "image-source",
+                "operator": "eq",
+                "value": "dataset-label"
+            }
+        },
+        {
+            "name": "Reference image URL or path",
+            "value": "",
+            "type": "string",
+            "placeholder": "https://... or /mnt/s3fs/<bucket>/ok/",
+            "help": "An https:// URL, or an image file or folder in a mounted bucket. With a folder, each generated image uses one image at random.",
+            "param": "reference",
+            "showIf": {
+                "parameter": "image-source",
+                "operator": "eq",
+                "value": "url-or-path"
+            }
+        },
+        {
             "name": "Prompt",
             "value": "A photo of a factory worker wearing a hard hat",
             "type": "string",
-            "help": "Description used to generate each image. With a reference image, describe the change, e.g. 'Add a small crack near the edge. Keep everything else the same.'",
+            "help": "Description used to generate each image.",
             "param": "prompt",
-            "multiline": true
+            "multiline": true,
+            "showIf": {
+                "parameter": "image-source",
+                "operator": "eq",
+                "value": "prompt"
+            }
+        },
+        {
+            "name": "Edit instruction",
+            "value": "",
+            "type": "string",
+            "multiline": true,
+            "optional": true,
+            "placeholder": "Add a small hairline crack near the edge. Keep everything else the same.",
+            "help": "Optional. What to change in the reference image. Leave it empty to create realistic variations of it (angle, lighting, background).",
+            "param": "edit-prompt",
+            "showIf": {
+                "parameter": "image-source",
+                "operator": "neq",
+                "value": "prompt"
+            }
         },
         {
             "name": "Label",
@@ -34,48 +118,6 @@
             "type": "int",
             "help": "Number of distinct images to generate.",
             "param": "images"
-        },
-        {
-            "name": "Image source",
-            "value": "prompt",
-            "type": "select",
-            "valid": [
-                {
-                    "label": "Text prompt only",
-                    "value": "prompt"
-                },
-                {
-                    "label": "Reference image from this project's dataset",
-                    "value": "dataset"
-                },
-                {
-                    "label": "Reference image from a URL or bucket path",
-                    "value": "url-or-path"
-                }
-            ],
-            "help": "Generate from the prompt alone, or edit a reference image with the prompt.",
-            "param": "image-source"
-        },
-        {
-            "name": "Dataset sample IDs",
-            "value": "",
-            "type": "string",
-            "help": "Image source 'dataset' only. Comma-separated sample IDs, e.g. 123,456. Each image uses one at random.",
-            "param": "sample-ids"
-        },
-        {
-            "name": "Dataset sample label",
-            "value": "",
-            "type": "string",
-            "help": "Image source 'dataset' only, used when sample IDs are empty. Each image uses a random training sample with this label.",
-            "param": "sample-label"
-        },
-        {
-            "name": "Reference image URL or path",
-            "value": "",
-            "type": "string",
-            "help": "Image source 'url-or-path' only. An https:// URL, or a file or folder in a mounted bucket (/mnt/s3fs/<bucket>/...). With a folder, each image uses one at random.",
-            "param": "reference"
         },
         {
             "name": "Model",
